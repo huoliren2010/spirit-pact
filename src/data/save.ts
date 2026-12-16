@@ -1,5 +1,6 @@
 export type ShopUpgradeId = 'hp' | 'damage' | 'speed' | 'pickup' | 'cooldown' | 'revive';
 export type Language = 'zh' | 'en';
+export type ShakeScale = 0 | 0.5 | 1;
 
 export type ShopLevels = Record<ShopUpgradeId, number>;
 
@@ -10,6 +11,7 @@ export interface SaveData {
   bestKills: number;
   language: Language;
   muted: boolean;
+  shakeScale: ShakeScale;
   shopLevels: ShopLevels;
 }
 
@@ -106,6 +108,7 @@ export function createDefaultSave(): SaveData {
     bestKills: 0,
     language: 'zh',
     muted: false,
+    shakeScale: 1,
     shopLevels: {
       hp: 0,
       damage: 0,
@@ -143,6 +146,10 @@ export function loadSave(storage?: StorageLike | null): SaveData {
       bestKills: typeof parsed.bestKills === 'number' && parsed.bestKills >= 0 ? Math.floor(parsed.bestKills) : 0,
       language: parsed.language === 'en' ? 'en' : 'zh',
       muted: Boolean(parsed.muted),
+      shakeScale:
+        parsed.shakeScale === 0 || parsed.shakeScale === 0.5 || parsed.shakeScale === 1
+          ? parsed.shakeScale
+          : 1,
       shopLevels: {
         hp: clampLevel(parsed.shopLevels?.hp, 5),
         damage: clampLevel(parsed.shopLevels?.damage, 5),

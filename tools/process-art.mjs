@@ -560,9 +560,11 @@ const enemyComps = splitByValleys(enemiesKeyed, enemiesImg.w, enemiesImg.h, [
   Math.round(enemiesImg.w * 0.76),
 ]);
 
+const baseEnemyScaled = [];
 for (let i = 0; i < 4; i++) {
   const name = ENEMY_NAMES[i];
   const scaled = addDarkOutline(scaleToMaxDim(enemyComps[i], 132), 2); // 2x scale -> scaled per-enemy in CombatRenderer
+  baseEnemyScaled.push(scaled);
   atlasItems.push({
     name,
     w: scaled.w,
@@ -581,6 +583,80 @@ for (let i = 0; i < 4; i++) {
     anchorY: 0.85,
   });
   console.log(`Extracted ${name}: ${enemyComps[i].w}x${enemyComps[i].h} -> ${scaled.w}x${scaled.h}`);
+}
+
+function recolorSprite(spr, transformRgb) {
+  const out = new Uint8ClampedArray(spr.rgba.length);
+  for (let i = 0; i < spr.rgba.length; i += 4) {
+    const a = spr.rgba[i + 3];
+    if (a === 0) continue;
+    const [nr, ng, nb] = transformRgb(spr.rgba[i], spr.rgba[i + 1], spr.rgba[i + 2], a);
+    out[i] = Math.max(0, Math.min(255, Math.round(nr)));
+    out[i + 1] = Math.max(0, Math.min(255, Math.round(ng)));
+    out[i + 2] = Math.max(0, Math.min(255, Math.round(nb)));
+    out[i + 3] = a;
+  }
+  return { w: spr.w, h: spr.h, rgba: out };
+}
+
+// 4.5 Derived M7 enemy variants (recolored from base 4 enemy sprites, sharing base _flash silhouettes)
+const VARIANT_SPECS = [
+  {
+    name: 'enemy_skeleton',
+    baseIdx: 0,
+    fn: (r, g, b) => {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 32) return [r, g, b]; // keep dark outline
+      // Warm orange flame stays eerie pale-cyan; dark body turns bright bone-white
+      if (r > g + 45 && r > 140) return [120, 235, 255];
+      const lift = Math.min(250, 95 + lum * 1.15);
+      return [lift * 0.98, lift * 0.99, lift];
+    },
+  },
+  {
+    name: 'enemy_noh_mask',
+    baseIdx: 1,
+    fn: (r, g, b) => {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 32) return [r, g, b];
+      // Shift crimson umbrella into pale ivory-violet Noh mask
+      const lift = Math.min(248, 70 + lum * 1.18);
+      return [lift * 0.92, lift * 0.88, Math.min(255, lift * 1.08)];
+    },
+  },
+  {
+    name: 'enemy_tengu',
+    baseIdx: 3,
+    fn: (r, g, b) => {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 32) return [r, g, b];
+      // Shift cyan wisp into crimson-rose Tengu crow
+      return [Math.min(255, b * 1.05 + 45), g * 0.35 + r * 0.2, r * 0.55 + g * 0.25];
+    },
+  },
+  {
+    name: 'enemy_faceless',
+    baseIdx: 2,
+    fn: (r, g, b) => {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 32) return [r, g, b];
+      // Shift green kappa into spectral lavender-indigo Noppera-bo
+      const lift = Math.min(245, 55 + lum * 1.08);
+      return [lift * 0.85, lift * 0.82, Math.min(255, lift * 1.12)];
+    },
+  },
+];
+
+for (const v of VARIANT_SPECS) {
+  const recolored = recolorSprite(baseEnemyScaled[v.baseIdx], v.fn);
+  atlasItems.push({
+    name: v.name,
+    w: recolored.w,
+    h: recolored.h,
+    rgba: recolored.rgba,
+    anchorX: 0.5,
+    anchorY: 0.85,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -803,6 +879,39 @@ const softShadowSpr = makeSpriteCanvas(64, 32, ({ setPx }) => {
 });
 atlasItems.push({ name: 'soft_shadow', ...softShadowSpr, anchorX: 0.5, anchorY: 0.5 });
 
+// Crisp diamond shard for death bursts & magnet trails (24x24, downscaled cleanly)
+const shardSpr = makeSpriteCanvas(24, 24, ({ setPx }) => {
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 24; x++) {
+      const dx = Math.abs(x - 11.5);
+      const dy = Math.abs(y - 11.5) * 0.72;
+      const d = dx + dy;
+      if (d <= 9.6) {
+        if (d >= 7.8) {
+          setPx(x, y, 20, 24, 42, 255); // crisp dark rim
+        } else {
+          setPx(x, y, 255, 255, 255, 255); // solid white facet
+        }
+      }
+    }
+  }
+});
+atlasItems.push({ name: 'fx_shard', ...shardSpr, anchorX: 0.5, anchorY: 0.5 });
+
+// Glowing aura ring for Elites, telegraphs & Level-Up bursts (96x96)
+const auraRingSpr = makeSpriteCanvas(96, 96, ({ setPx }) => {
+  for (let y = 0; y < 96; y++) {
+    for (let x = 0; x < 96; x++) {
+      const d = Math.hypot(x - 48, y - 48);
+      if (d >= 36 && d <= 45) {
+        const core = 1 - Math.abs(d - 40.5) / 4.5;
+        setPx(x, y, 255, 255, 255, Math.round(230 * Math.pow(core, 0.8)));
+      }
+    }
+  }
+});
+atlasItems.push({ name: 'aura_ring', ...auraRingSpr, anchorX: 0.5, anchorY: 0.5 });
+
 // ---------------------------------------------------------------------------
 // 6. Export 7 pixelfx animations into the same unified atlas
 // ---------------------------------------------------------------------------
@@ -1000,12 +1109,12 @@ for (let i = 0; i < fw * fh; i++) {
   const dg = luma + (g - luma) * satKeep;
   const db = luma + (b - luma) * satKeep;
 
-  // Compress contrast around dark slate & darken ~38% with cool midnight-blue bias
-  const cScale = 0.62;
-  const mid = 34;
-  tonedFloor[idx] = Math.max(6, Math.min(82, Math.round((dr * 0.58 - mid) * cScale + mid * 0.85)));
-  tonedFloor[idx + 1] = Math.max(8, Math.min(92, Math.round((dg * 0.60 - mid) * cScale + mid * 0.92)));
-  tonedFloor[idx + 2] = Math.max(14, Math.min(115, Math.round((db * 0.66 - mid) * cScale + mid * 1.15)));
+  // Compress contrast around dark slate & brighten ~20% over previous M7 (~75% of M5 luminance)
+  const cScale = 0.7;
+  const mid = 46;
+  tonedFloor[idx] = Math.max(12, Math.min(136, Math.round(((dr * 0.78 - mid) * cScale + mid * 0.92) * 1.32)));
+  tonedFloor[idx + 1] = Math.max(15, Math.min(148, Math.round(((dg * 0.80 - mid) * cScale + mid * 0.98) * 1.32)));
+  tonedFloor[idx + 2] = Math.max(22, Math.min(172, Math.round(((db * 0.86 - mid) * cScale + mid * 1.16) * 1.32)));
   tonedFloor[idx + 3] = 255;
 }
 

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { PENTATONIC_HZ } from '../src/audio/audioEngine.ts';
+import { ENEMIES, computeKnockbackImpulse } from '../src/data/enemies.ts';
 import { HERO_MIKO } from '../src/data/heroes.ts';
 import {
   createDefaultSave,
@@ -8,7 +10,12 @@ import {
   purchaseShopUpgrade,
   type StorageLike,
 } from '../src/data/save.ts';
-import { getWavePhaseAt, pickWeightedEnemy } from '../src/data/waves.ts';
+import {
+  getWavePhaseAt,
+  isHordeWaveAt,
+  pickWeightedEnemy,
+  shouldSpawnElite,
+} from '../src/data/waves.ts';
 import { computeWeaponStats, type PassiveLevels } from '../src/data/weapons.ts';
 import { createBossState, spawnBossState, stepBossState } from '../src/sim/bossSim.ts';
 import { FIXED_DT, FixedStepAccumulator } from '../src/sim/fixedLoop.ts';
@@ -25,6 +32,10 @@ import { pickThreeUpgrades, xpToNextLevel } from '../src/sim/progression.ts';
 import { SpatialHash } from '../src/sim/spatialHash.ts';
 import {
   createWorldSim,
+  hitEnemy,
+  recordGemPickup,
+  spawnEnemy,
+  stepPickupCombo,
   stepWorldSim,
   triggerUltimate,
 } from '../src/sim/worldSim.ts';
@@ -378,5 +389,83 @@ describe('Save persistence & Shrine Shop purchase', () => {
     const tooExpensive = purchaseShopUpgrade(bought.save, 'revive');
     expect(tooExpensive.ok).toBe(false);
     expect(tooExpensive.save.shopLevels.revive).toBe(0);
+  });
+});
+
+describe('M7 Juice & Enemy Diversity', () => {
+  it('computes knockback scaled by enemy weight and elite flag', () => {
+    const light = computeKnockbackImpulse(200, ENEMIES.e_wisp, false);
+    const normal = computeKnockbackImpulse(200, ENEMIES.e_lantern, false);
+    const heavy = computeKnockbackImpulse(200, ENEMIES.e_skeleton, false);
+    const eliteHeavy = computeKnockbackImpulse(200, ENEMIES.e_skeleton, true);
+
+    expect(light).toBeGreaterThan(normal);
+    expect(normal).toBeGreaterThan(heavy * 3);
+    expect(eliteHeavy).toBeCloseTo(heavy * 0.5, 5);
+  });
+
+  it('steps pentatonic pickup combo up to max and resets after 0.6s inactivity', () => {
+    const world = createWorldSim(HERO_MIKO, 0);
+
+    expect(recordGemPickup(world)).toBe(0);
+    expect(PENTATONIC_HZ[world.pickupCombo]).toBeCloseTo(523.25, 2);
+
+    stepPickupCombo(world, 0.2);
+    expect(recordGemPickup(world)).toBe(1);
+    expect(PENTATONIC_HZ[world.pickupCombo]).toBeCloseTo(587.33, 2);
+
+    stepPickupCombo(world, 0.25);
+    expect(recordGemPickup(world)).toBe(2);
+    expect(recordGemPickup(world)).toBe(3);
+    expect(world.maxPickupCombo).toBe(3);
+
+    // Wait 0.65s -> combo resets
+    stepPickupCombo(world, 0.65);
+    expect(world.pickupComboActive).toBe(false);
+    expect(world.pickupCombo).toBe(0);
+    expect(recordGemPickup(world)).toBe(0);
+  });
+
+  it('introduces new enemies across wave phases and triggers horde windows at 2:30 & 7:00', () => {
+    expect(getWavePhaseAt(50).introduceKind).toBe('e_skeleton');
+    expect(getWavePhaseAt(115).introduceKind).toBe('e_noh_mask');
+    expect(getWavePhaseAt(185).introduceKind).toBe('e_tengu');
+    expect(getWavePhaseAt(250).introduceKind).toBe('e_faceless');
+
+    expect(isHordeWaveAt(149)).toBe(false);
+    expect(isHordeWaveAt(150)).toBe(true);
+    expect(isHordeWaveAt(169.9)).toBe(true);
+    expect(isHordeWaveAt(170)).toBe(false);
+
+    expect(isHordeWaveAt(420)).toBe(true);
+    expect(isHordeWaveAt(439)).toBe(true);
+    expect(isHordeWaveAt(440)).toBe(false);
+  });
+
+  it('enforces elite spawn probability starting at 1:30 (90s)', () => {
+    expect(shouldSpawnElite(30, 0.01)).toBe(false);
+    expect(shouldSpawnElite(89.9, 0.0)).toBe(false);
+    expect(shouldSpawnElite(90, 0.02)).toBe(true);
+    expect(shouldSpawnElite(120, 0.5)).toBe(false);
+  });
+
+  it('splits Noppera-bo (e_faceless) into 2 mini clones on death without infinite recursion', () => {
+    const world = createWorldSim(HERO_MIKO, 0);
+    const eid = spawnEnemy(world, 'e_faceless', 120, 40, 1);
+    expect(eid).not.toBe(-1);
+    expect(world.enemies.activeCount).toBe(1);
+
+    const killed = hitEnemy(world, eid, 999, 1, 0, 100, 0xffffff, false);
+    expect(killed).toBe(true);
+    expect(world.enemies.activeCount).toBe(2);
+
+    const m0 = world.enemies.activeIds[0]!;
+    const m1 = world.enemies.activeIds[1]!;
+    expect(world.enemies.isMini[m0]).toBe(1);
+    expect(world.enemies.isMini[m1]).toBe(1);
+
+    // Killing a mini clone should NOT split again
+    hitEnemy(world, m0, 999, 1, 0, 100, 0xffffff, false);
+    expect(world.enemies.activeCount).toBe(1);
   });
 });

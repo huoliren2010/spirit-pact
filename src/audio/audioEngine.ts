@@ -1,4 +1,4 @@
-const PENTATONIC_HZ = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+export const PENTATONIC_HZ = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
 const BGM_BASS_HZ = [110, 110, 130.81, 146.83, 164.81, 146.83, 130.81, 98.0];
 const BGM_MELODY_HZ = [440, 0, 523.25, 587.33, 659.25, 0, 587.33, 493.88];
 
@@ -108,21 +108,25 @@ export class AudioEngine {
     this.playTone(260, 110, 0.06, 'square', 0.028);
   }
 
-  playPickup(): void {
+  playPickup(simCombo?: number): void {
     const now = performance.now();
-    if (now - this.lastPickupAt < 55) return;
-    if (now - this.lastPickupAt < 650) {
+    if (now - this.lastPickupAt < 50) return;
+    if (typeof simCombo === 'number') {
+      this.pickupCombo = Math.max(0, Math.min(PENTATONIC_HZ.length - 1, simCombo));
+    } else if (now - this.lastPickupAt < 600) {
       this.pickupCombo = Math.min(PENTATONIC_HZ.length - 1, this.pickupCombo + 1);
     } else {
       this.pickupCombo = 0;
     }
     this.lastPickupAt = now;
     const freq = PENTATONIC_HZ[this.pickupCombo] ?? 523.25;
-    this.playTone(freq, freq * 1.12, 0.08, 'sine', 0.036);
+    this.playTone(freq, freq * 1.12, 0.085, 'sine', 0.038);
   }
 
   playLevelUp(): void {
-    this.playTone(523.25, 1046.5, 0.24, 'triangle', 0.07);
+    this.playTone(523.25, 783.99, 0.14, 'triangle', 0.065);
+    this.playTone(659.25, 1046.5, 0.22, 'sine', 0.065);
+    this.playTone(1046.5, 1567.98, 0.28, 'triangle', 0.055);
   }
 
   playHurt(): void {

@@ -27,6 +27,7 @@ export interface HudCallbacks {
   onBuyShopItem: (id: ShopUpgradeId) => void;
   onToggleMute: () => void;
   onToggleLanguage: () => void;
+  onCycleShakeScale: () => void;
   onTogglePause: () => void;
   onSelectUpgrade: (index: number) => void;
   onClaimChest: () => void;
@@ -87,6 +88,7 @@ export class HudAndInputController {
   private joyY = 0;
 
   private gestureUnlocked = false;
+  private readonly isTouchPrimary: boolean;
   private lastPhase: GamePhase = 'playing';
   private toastTimer = 0;
 
@@ -116,6 +118,10 @@ export class HudAndInputController {
     this.save = initialSave;
     this.screen = initialScreen;
     this.callbacks = callbacks;
+    this.isTouchPrimary =
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
 
     this.root.innerHTML = `
       <div class="screen-overlay" id="screen-title"></div>
@@ -176,9 +182,9 @@ export class HudAndInputController {
               <span id="ult-label">奥义</span>
               <span class="dash-sub" id="ult-sub">0%</span>
             </button>
-            <button type="button" class="dash-button" id="dash-btn" aria-label="Dash Space">
+            <button type="button" class="dash-button" id="dash-btn" aria-label="Dash">
               <span id="dash-label">冲刺</span>
-              <span class="dash-sub" id="dash-sub">SPACE</span>
+              <span class="dash-sub" id="dash-sub">${this.isTouchPrimary ? '⚡' : 'SPACE'}</span>
             </button>
           </div>
         </div>
@@ -199,6 +205,7 @@ export class HudAndInputController {
             <div class="btn-row">
               <button type="button" class="btn-secondary" id="btn-pause-mute">静音切换</button>
               <button type="button" class="btn-secondary" id="btn-pause-lang">语言</button>
+              <button type="button" class="btn-secondary" id="btn-pause-shake">震屏强度</button>
             </div>
             <button type="button" class="btn-secondary" id="btn-pause-title">返回标题</button>
           </div>
@@ -371,6 +378,7 @@ export class HudAndInputController {
             <div class="btn-row">
               <button type="button" class="btn-secondary" id="btn-title-lang">${t.language}</button>
               <button type="button" class="btn-secondary" id="btn-title-mute">${this.save.muted ? t.soundOff : t.soundOn}</button>
+              <button type="button" class="btn-secondary" id="btn-title-shake">${t.shakeLabel}: ${Math.round(this.save.shakeScale * 100)}%</button>
             </div>
           </div>
         </div>
@@ -393,6 +401,9 @@ export class HudAndInputController {
     });
     this.screenTitle.querySelector('#btn-title-mute')?.addEventListener('click', () => {
       this.callbacks.onToggleMute();
+    });
+    this.screenTitle.querySelector('#btn-title-shake')?.addEventListener('click', () => {
+      this.callbacks.onCycleShakeScale();
     });
 
     const heroOrder: HeroId[] = ['hero_miko', 'hero_ronin', 'hero_kitsune'];
@@ -506,11 +517,13 @@ export class HudAndInputController {
     this.requireEl('#ult-label').textContent = t.ult;
     this.muteHudBtn.textContent = this.save.muted ? '🔇' : '🔊';
 
+    const shakePct = `${Math.round(this.save.shakeScale * 100)}%`;
     this.requireEl('#pause-title').textContent = t.pauseTitle;
     this.requireEl('#btn-pause-resume').textContent = t.resume;
     this.requireEl('#btn-pause-restart').textContent = t.restart;
     this.requireEl('#btn-pause-mute').textContent = this.save.muted ? t.soundOff : t.soundOn;
     this.requireEl('#btn-pause-lang').textContent = t.language;
+    this.requireEl('#btn-pause-shake').textContent = `${t.shakeLabel}: ${shakePct}`;
     this.requireEl('#btn-pause-title').textContent = t.returnTitle;
 
     this.requireEl('#levelup-title').textContent = t.levelUpTitle;
@@ -694,6 +707,9 @@ export class HudAndInputController {
     this.requireEl('#btn-pause-lang').addEventListener('click', () => {
       this.callbacks.onToggleLanguage();
     });
+    this.requireEl('#btn-pause-shake').addEventListener('click', () => {
+      this.callbacks.onCycleShakeScale();
+    });
     this.requireEl('#btn-pause-title').addEventListener('click', () => {
       this.callbacks.onReturnTitle();
     });
@@ -854,8 +870,9 @@ export class HudAndInputController {
       this.loadoutEl.innerHTML = wHtml + pHtml;
     }
 
+    const dashReadyLabel = this.isTouchPrimary ? '⚡' : 'SPACE';
     const dashCd =
-      hero.dashCooldownRemaining > 0 ? `${hero.dashCooldownRemaining.toFixed(1)}s` : 'SPACE';
+      hero.dashCooldownRemaining > 0 ? `${hero.dashCooldownRemaining.toFixed(1)}s` : dashReadyLabel;
     if (dashCd !== this.cachedDashCd) {
       this.cachedDashCd = dashCd;
       this.dashBtn.classList.toggle('on-cooldown', hero.dashCooldownRemaining > 0);
@@ -863,7 +880,8 @@ export class HudAndInputController {
     }
 
     const ultReady = world.ultCharge >= 100;
-    const ultText = ultReady ? 'Q!' : `${Math.floor(world.ultCharge)}%`;
+    const ultReadyLabel = this.isTouchPrimary ? 'MAX' : 'Q!';
+    const ultText = ultReady ? ultReadyLabel : `${Math.floor(world.ultCharge)}%`;
     if (ultReady !== this.cachedUltReady || ultText !== this.cachedUltText) {
       this.cachedUltReady = ultReady;
       this.cachedUltText = ultText;

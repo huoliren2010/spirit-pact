@@ -7,6 +7,7 @@ export const MAX_PROJECTILES = 700;
 export const MAX_GEMS = 1200;
 export const MAX_DAMAGE_NUMBERS = 200;
 export const MAX_DEATH_BURSTS = 200;
+export const MAX_SHARDS = 360;
 
 export const PROJ_TALISMAN = 0;
 export const PROJ_BLADE = 1;
@@ -49,8 +50,15 @@ export class EnemyPool {
   readonly phase = new Float32Array(MAX_ENEMIES);
   readonly stateTimer = new Float32Array(MAX_ENEMIES);
   readonly flashTimer = new Float32Array(MAX_ENEMIES);
+  readonly squashTimer = new Float32Array(MAX_ENEMIES);
   readonly foxHitCd = new Float32Array(MAX_ENEMIES);
   readonly orbitDir = new Int8Array(MAX_ENEMIES);
+  readonly isElite = new Uint8Array(MAX_ENEMIES);
+  readonly isMini = new Uint8Array(MAX_ENEMIES);
+  readonly aiState = new Uint8Array(MAX_ENEMIES);
+  readonly alpha = new Float32Array(MAX_ENEMIES);
+  readonly targetX = new Float32Array(MAX_ENEMIES);
+  readonly targetY = new Float32Array(MAX_ENEMIES);
 
   readonly activeIds = new Int32Array(MAX_ENEMIES);
   private readonly slotToActivePos = new Int32Array(MAX_ENEMIES);
@@ -101,6 +109,7 @@ export class ProjectilePool {
   readonly capacity = MAX_PROJECTILES;
   readonly active = new Uint8Array(MAX_PROJECTILES);
   readonly kind = new Uint8Array(MAX_PROJECTILES);
+  readonly level = new Uint8Array(MAX_PROJECTILES);
   readonly x = new Float32Array(MAX_PROJECTILES);
   readonly y = new Float32Array(MAX_PROJECTILES);
   readonly prevX = new Float32Array(MAX_PROJECTILES);
@@ -224,10 +233,13 @@ export class DamageNumberPool {
   readonly active = new Uint8Array(MAX_DAMAGE_NUMBERS);
   readonly x = new Float32Array(MAX_DAMAGE_NUMBERS);
   readonly y = new Float32Array(MAX_DAMAGE_NUMBERS);
+  readonly vx = new Float32Array(MAX_DAMAGE_NUMBERS);
+  readonly vy = new Float32Array(MAX_DAMAGE_NUMBERS);
   readonly value = new Int32Array(MAX_DAMAGE_NUMBERS);
   readonly life = new Float32Array(MAX_DAMAGE_NUMBERS);
   readonly maxLife = new Float32Array(MAX_DAMAGE_NUMBERS);
   readonly color = new Uint32Array(MAX_DAMAGE_NUMBERS);
+  readonly isCrit = new Uint8Array(MAX_DAMAGE_NUMBERS);
 
   readonly activeIds = new Int32Array(MAX_DAMAGE_NUMBERS);
   private readonly slotToActivePos = new Int32Array(MAX_DAMAGE_NUMBERS);
@@ -282,6 +294,7 @@ export class DeathBurstPool {
   readonly life = new Float32Array(MAX_DEATH_BURSTS);
   readonly maxLife = new Float32Array(MAX_DEATH_BURSTS);
   readonly color = new Uint32Array(MAX_DEATH_BURSTS);
+  readonly scale = new Float32Array(MAX_DEATH_BURSTS);
 
   readonly activeIds = new Int32Array(MAX_DEATH_BURSTS);
   private readonly slotToActivePos = new Int32Array(MAX_DEATH_BURSTS);
@@ -299,6 +312,63 @@ export class DeathBurstPool {
     this.freeTop = MAX_DEATH_BURSTS;
     for (let i = 0; i < MAX_DEATH_BURSTS; i++) {
       this.freeStack[i] = MAX_DEATH_BURSTS - 1 - i;
+      this.slotToActivePos[i] = -1;
+    }
+  }
+
+  alloc(): number {
+    if (this.freeTop <= 0) return -1;
+    const id = this.freeStack[--this.freeTop]!;
+    this.active[id] = 1;
+    const pos = this.activeCount++;
+    this.activeIds[pos] = id;
+    this.slotToActivePos[id] = pos;
+    return id;
+  }
+
+  free(id: number): void {
+    if (this.active[id] === 0) return;
+    this.active[id] = 0;
+    const pos = this.slotToActivePos[id]!;
+    const lastPos = --this.activeCount;
+    if (pos !== lastPos) {
+      const movedId = this.activeIds[lastPos]!;
+      this.activeIds[pos] = movedId;
+      this.slotToActivePos[movedId] = pos;
+    }
+    this.slotToActivePos[id] = -1;
+    this.freeStack[this.freeTop++] = id;
+  }
+}
+
+export class ShardParticlePool {
+  readonly capacity = MAX_SHARDS;
+  readonly active = new Uint8Array(MAX_SHARDS);
+  readonly x = new Float32Array(MAX_SHARDS);
+  readonly y = new Float32Array(MAX_SHARDS);
+  readonly vx = new Float32Array(MAX_SHARDS);
+  readonly vy = new Float32Array(MAX_SHARDS);
+  readonly life = new Float32Array(MAX_SHARDS);
+  readonly maxLife = new Float32Array(MAX_SHARDS);
+  readonly color = new Uint32Array(MAX_SHARDS);
+  readonly scale = new Float32Array(MAX_SHARDS);
+
+  readonly activeIds = new Int32Array(MAX_SHARDS);
+  private readonly slotToActivePos = new Int32Array(MAX_SHARDS);
+  private readonly freeStack = new Int32Array(MAX_SHARDS);
+  private freeTop = MAX_SHARDS;
+  activeCount = 0;
+
+  constructor() {
+    this.reset();
+  }
+
+  reset(): void {
+    this.active.fill(0);
+    this.activeCount = 0;
+    this.freeTop = MAX_SHARDS;
+    for (let i = 0; i < MAX_SHARDS; i++) {
+      this.freeStack[i] = MAX_SHARDS - 1 - i;
       this.slotToActivePos[i] = -1;
     }
   }

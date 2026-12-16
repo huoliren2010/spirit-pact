@@ -50,13 +50,20 @@ export class GameRenderer {
   private readonly bulletTimeFilter = new ColorMatrixFilter();
   private bulletTimeFilterActive = false;
   private ambientTime = 0;
+  private readonly zoomMultiplier: number;
   readonly camera = new SmoothCamera(11);
   zoom = 0.86;
 
-  constructor(pixi: PixiContext, world: WorldSimState, assets: LoadedGameAssets) {
+  constructor(
+    pixi: PixiContext,
+    world: WorldSimState,
+    assets: LoadedGameAssets,
+    zoomMultiplier = 1,
+  ) {
     this.pixi = pixi;
+    this.zoomMultiplier = zoomMultiplier;
     const { width, height } = pixi.metrics;
-    this.zoom = computeCameraZoom(pixi.metrics);
+    this.zoom = computeCameraZoom(pixi.metrics) * this.zoomMultiplier;
 
     this.floor = new NightMarketFloor(width, height, assets.floorTexture, assets.textures);
     this.pixi.app.stage.addChild(this.floor.floorLayer);
@@ -81,6 +88,8 @@ export class GameRenderer {
     this.worldContainer.addChild(this.combat.projectileLayer);
     this.worldContainer.addChild(this.fxPlayer.container);
     this.worldContainer.addChild(this.combat.vfxLayer);
+    this.worldContainer.addChild(this.combat.shardLayer);
+    this.worldContainer.addChild(this.combat.textLayer);
 
     this.vignetteTex = bakeVignetteTexture();
     this.vignetteSprite = new Sprite(this.vignetteTex);
@@ -93,7 +102,7 @@ export class GameRenderer {
   }
 
   private handleResize(metrics: ViewportMetrics): void {
-    this.zoom = computeCameraZoom(metrics);
+    this.zoom = computeCameraZoom(metrics) * this.zoomMultiplier;
     this.floor.resize(metrics.width, metrics.height);
     this.vignetteSprite.width = metrics.width;
     this.vignetteSprite.height = metrics.height;
@@ -133,14 +142,14 @@ export class GameRenderer {
     );
   }
 
-  render(world: WorldSimState, alpha: number, frameDt: number): void {
+  render(world: WorldSimState, alpha: number, frameDt: number, shakeScale = 1): void {
     this.heroPuppet.root.visible = true;
     const heroX = lerp(world.hero.prevX, world.hero.x, alpha);
     const heroY = lerp(world.hero.prevY, world.hero.y, alpha);
 
     this.camera.update(heroX, heroY, frameDt);
 
-    const shake = world.shakeIntensity;
+    const shake = world.shakeIntensity * shakeScale;
     const shakeX = shake > 0.05 ? Math.sin(world.elapsedSec * 97) * shake : 0;
     const shakeY = shake > 0.05 ? Math.cos(world.elapsedSec * 113) * shake : 0;
     const camX = this.camera.x + shakeX;

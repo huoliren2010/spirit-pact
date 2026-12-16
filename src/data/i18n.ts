@@ -45,6 +45,9 @@ export interface Translations {
   reviveToast: string;
   ultToast: string;
   invulnTag: string;
+  shakeLabel: string;
+  newEnemyPrefix: string;
+  hordeToast: string;
 }
 
 export const I18N: Record<Language, Translations> = {
@@ -93,6 +96,9 @@ export const I18N: Record<Language, Translations> = {
     reviveToast: '替身纸人发动 · 复活！',
     ultToast: '百鬼封魔 · 全屏符咒爆发！',
     invulnTag: '无敌 0.25s',
+    shakeLabel: '震屏强度',
+    newEnemyPrefix: '新的妖魔出现：',
+    hordeToast: '百鬼潮来袭！妖魔大量涌现！',
   },
   en: {
     gameTitle: 'Spirit Pact: Night Parade',
@@ -139,5 +145,8 @@ export const I18N: Record<Language, Translations> = {
     reviveToast: 'Scapegoat Charm Triggered!',
     ultToast: 'Spirit Seal · Fullscreen Burst!',
     invulnTag: 'i-Frame 0.25s',
+    shakeLabel: 'Screen Shake',
+    newEnemyPrefix: 'New Yokai Spotted: ',
+    hordeToast: 'Night Parade Surge!',
   },
 };

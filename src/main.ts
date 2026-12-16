@@ -1,6 +1,7 @@
 import './ui/styles.css';
 import { UPDATE_PRIORITY } from 'pixi.js';
 import { AudioEngine } from './audio/audioEngine.ts';
+import { ENEMIES } from './data/enemies.ts';
 import { HERO_MIKO } from './data/heroes.ts';
 import { I18N } from './data/i18n.ts';
 import {
@@ -8,6 +9,7 @@ import {
   persistSave,
   purchaseShopUpgrade,
   type SaveData,
+  type ShakeScale,
 } from './data/save.ts';
 import type { PassiveLevels, WeaponLevels } from './data/weapons.ts';
 import { GameRenderer } from './render/gameRenderer.ts';
@@ -33,6 +35,8 @@ export interface DebugGameHandle {
   debugKillHero: () => void;
   debugTriggerPerfectDodge: () => void;
   debugDamageBoss: (amount: number) => void;
+  debugStepFrames: (count: number) => void;
+  debugSetTickerPaused: (paused: boolean) => void;
   getSave: () => SaveData;
   getScreen: () => AppScreen;
   getPerfStats: () => {
@@ -59,6 +63,11 @@ export interface DebugGameHandle {
     kills: number;
     elapsedSec: number;
     enemyCount: number;
+    pickupCombo: number;
+    maxPickupCombo: number;
+    spawnedKindMask: number;
+    critCount: number;
+    shakeScale: ShakeScale;
     ultCharge: number;
     bulletTimeRemaining: number;
     timeScale: number;
@@ -92,7 +101,10 @@ async function boot(): Promise<void> {
   const stressParam = Number.parseInt(params.get('stress') ?? '0', 10);
   const stressCount = Number.isFinite(stressParam) && stressParam > 0 ? stressParam : 0;
   const forceBoss = params.get('boss') === '1';
-  const autostart = params.get('autostart') === '1' || stressCount > 0 || forceBoss;
+  const juiceDemo = params.get('juice') === 'demo';
+  const zoomParam = Number.parseFloat(params.get('zoom') ?? '1');
+  const zoomMultiplier = Number.isFinite(zoomParam) && zoomParam > 0 ? zoomParam : 1;
+  const autostart = params.get('autostart') === '1' || stressCount > 0 || forceBoss || juiceDemo;
 
   let save = loadSave();
   const initialScreen: AppScreen = autostart ? 'game' : 'title';
@@ -102,9 +114,11 @@ async function boot(): Promise<void> {
     createPixiContext(canvasMount),
     loadGameAssets(),
   ]);
+  pixi.app.ticker.minFPS = 4;
   const world = createWorldSim(HERO_MIKO, {
     stressCount,
     forceBoss,
+    juiceDemo,
     shopLevels: save.shopLevels,
   });
   if (initialScreen !== 'game') {
@@ -114,7 +128,7 @@ async function boot(): Promise<void> {
   }
 
   const loop = new FixedStepAccumulator();
-  const renderer = new GameRenderer(pixi, world, gameAssets);
+  const renderer = new GameRenderer(pixi, world, gameAssets, zoomMultiplier);
   let gameOverRecorded = false;
   let frameStartMs = 0;
   let lastWorkMs = 0;
@@ -149,6 +163,12 @@ async function boot(): Promise<void> {
       persistSave(save);
       hud.setSave(save);
     },
+    onCycleShakeScale: () => {
+      const next: ShakeScale = save.shakeScale === 1 ? 0.5 : save.shakeScale === 0.5 ? 0 : 1;
+      save = { ...save, shakeScale: next };
+      persistSave(save);
+      hud.setSave(save);
+    },
     onTogglePause: () => {
       togglePause(world);
     },
@@ -172,6 +192,8 @@ async function boot(): Promise<void> {
     },
   });
 
+  let stepSimTick: (fixedDt: number) => void = () => {};
+
   window.__SPIRIT_PACT__ = {
     world,
     debugKillHero: () => {
@@ -190,6 +212,20 @@ async function boot(): Promise<void> {
         world.boss.hp = Math.max(1, world.boss.hp - amount);
         world.boss.flashTimer = 0.1;
       }
+    },
+    debugStepFrames: (count: number) => {
+      const fixedStep = 1 / 60;
+      for (let i = 0; i < count; i++) {
+        stepSimTick(fixedStep);
+        if (world.phase !== 'playing') break;
+      }
+      renderer.render(world, 1, fixedStep, save.shakeScale);
+      hud.updateHud(world, pixi.metrics, fixedStep);
+      pixi.app.render();
+    },
+    debugSetTickerPaused: (paused: boolean) => {
+      if (paused) pixi.app.ticker.stop();
+      else pixi.app.ticker.start();
     },
     getSave: () => save,
     getScreen: () => hud.getScreen(),
@@ -226,6 +262,11 @@ async function boot(): Promise<void> {
       kills: world.kills,
       elapsedSec: world.elapsedSec,
       enemyCount: world.enemies.activeCount,
+      pickupCombo: world.pickupCombo,
+      maxPickupCombo: world.maxPickupCombo,
+      spawnedKindMask: world.spawnedKindMask,
+      critCount: world.critCount,
+      shakeScale: save.shakeScale,
       ultCharge: world.ultCharge,
       bulletTimeRemaining: world.bulletTimeRemaining,
       timeScale: world.timeScale,
@@ -261,52 +302,64 @@ async function boot(): Promise<void> {
     UPDATE_PRIORITY.HIGH,
   );
 
+  stepSimTick = (frameDt: number): void => {
+    if (hud.getScreen() !== 'game') return;
+    const input = hud.consumeInput();
+    loop.advance(frameDt, (fixedDt) => {
+      stepWorldSim(world, input, fixedDt);
+      if (world.events.dashed) audio.playDash();
+      if (world.events.fired) audio.playShoot();
+      if (world.events.hit) audio.playHit();
+      if (world.events.pickup) audio.playPickup(world.pickupCombo);
+      if (world.events.leveledUp) audio.playLevelUp();
+      if (world.events.playerHurt) audio.playHurt();
+      if (world.events.newEnemyKind) {
+        const edef = ENEMIES[world.events.newEnemyKind];
+        const ename = save.language === 'en' ? edef.nameEn : edef.name;
+        hud.showToast(`${I18N[save.language].newEnemyPrefix}${ename}`, 2.2);
+      }
+      if (world.events.hordeAlert) {
+        audio.playBossAlert();
+        hud.showToast(I18N[save.language].hordeToast, 2.5);
+      }
+      if (world.events.bossAlert) {
+        audio.playBossAlert();
+        hud.showToast(I18N[save.language].bossName, 2.2);
+      }
+      if (world.events.perfectDodge) {
+        audio.playPerfectDodge();
+        hud.showToast(I18N[save.language].perfectDodgeToast, 1.4);
+      }
+      if (world.events.ultimate) {
+        audio.playUltimate();
+        hud.showToast(I18N[save.language].ultToast, 1.5);
+      }
+      if (world.events.revived) {
+        audio.playLevelUp();
+        hud.showToast(I18N[save.language].reviveToast, 1.8);
+      }
+    });
+
+    audio.setBossMode(world.boss.active && world.phase === 'playing');
+
+    if (world.phase === 'gameover' && !gameOverRecorded) {
+      gameOverRecorded = true;
+      save = {
+        ...save,
+        stardust: save.stardust + world.lastRunStardust,
+        bestTimeSec: Math.max(save.bestTimeSec, world.elapsedSec),
+        bestKills: Math.max(save.bestKills, world.kills),
+      };
+      persistSave(save);
+      hud.setSave(save);
+    }
+  };
+
   pixi.app.ticker.add((ticker) => {
     const frameDt = Math.min(ticker.deltaMS / 1000, 0.25);
-
     if (hud.getScreen() === 'game') {
-      const input = hud.consumeInput();
-      const { alpha } = loop.advance(frameDt, (fixedDt) => {
-        stepWorldSim(world, input, fixedDt);
-        if (world.events.dashed) audio.playDash();
-        if (world.events.fired) audio.playShoot();
-        if (world.events.hit) audio.playHit();
-        if (world.events.pickup) audio.playPickup();
-        if (world.events.leveledUp) audio.playLevelUp();
-        if (world.events.playerHurt) audio.playHurt();
-        if (world.events.bossAlert) {
-          audio.playBossAlert();
-          hud.showToast(I18N[save.language].bossName, 2.2);
-        }
-        if (world.events.perfectDodge) {
-          audio.playPerfectDodge();
-          hud.showToast(I18N[save.language].perfectDodgeToast, 1.4);
-        }
-        if (world.events.ultimate) {
-          audio.playUltimate();
-          hud.showToast(I18N[save.language].ultToast, 1.5);
-        }
-        if (world.events.revived) {
-          audio.playLevelUp();
-          hud.showToast(I18N[save.language].reviveToast, 1.8);
-        }
-      });
-
-      audio.setBossMode(world.boss.active && world.phase === 'playing');
-
-      if (world.phase === 'gameover' && !gameOverRecorded) {
-        gameOverRecorded = true;
-        save = {
-          ...save,
-          stardust: save.stardust + world.lastRunStardust,
-          bestTimeSec: Math.max(save.bestTimeSec, world.elapsedSec),
-          bestKills: Math.max(save.bestKills, world.kills),
-        };
-        persistSave(save);
-        hud.setSave(save);
-      }
-
-      renderer.render(world, alpha, frameDt);
+      stepSimTick(frameDt);
+      renderer.render(world, loop.alpha, frameDt, save.shakeScale);
       hud.updateHud(world, pixi.metrics, frameDt);
     } else {
       // Drifting night-market background with glowing lanterns on title/charselect/shop screens

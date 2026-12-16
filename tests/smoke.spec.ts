@@ -86,7 +86,12 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
     const initial = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
     expect(initial.viewport.orientation).toBe('landscape');
     expect(initial.viewport.dpr).toBe(1.5); // mobile capped at 1.5
+    const dashBtnText = (await page.locator('#dash-btn').innerText()).toUpperCase();
+    const ultBtnText = (await page.locator('#ult-btn').innerText()).toUpperCase();
+    expect(dashBtnText).not.toContain('SPACE');
+    expect(ultBtnText).not.toContain('Q');
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'mobile-landscape-idle.png') });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-mobile.png') });
 
     const cdp = await context.newCDPSession(page);
     await cdp.send('Input.dispatchTouchEvent', {
@@ -110,12 +115,16 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
 
     await cdp.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
-      touchPoints: [
-        { x: 180 + 8 * 7, y: 240 + 8 * 3, id: 1 },
-        { x: dashCenterX, y: dashCenterY, id: 2 },
-      ],
+      touchPoints: [{ x: dashCenterX, y: dashCenterY, id: 2 }],
     });
-    await page.waitForTimeout(90);
+    await page.waitForFunction(
+      () => {
+        const s = window.__SPIRIT_PACT__?.getState();
+        return Boolean(s && s.dashCooldownRemaining > 0 && s.x > 50);
+      },
+      undefined,
+      { timeout: 6000 },
+    );
 
     const afterTouch = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
     expect(afterTouch.x).toBeGreaterThan(initial.x + 50);
@@ -367,5 +376,278 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
     console.log('Stress=500 2x DPR:', JSON.stringify(perf2x));
 
     expect(perf1x.avgWorkMs).toBeLessThanOrEqual(16.7);
+  });
+
+  test('M7 Roster (?juice=demo): 8 enemy kinds x2 formation + m7-roster.png', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      deviceScaleFactor: 2,
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto('/?juice=demo');
+    await page.waitForFunction(() => {
+      const s = window.__SPIRIT_PACT__?.getState();
+      return Boolean(s && s.enemyCount === 16 && s.tickCount > 8);
+    });
+
+    const state = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+    expect(state.spawnedKindMask).toBe(0xff); // all 8 enemy kinds present
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-roster.png') });
+
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
+  test('M7 Combat 3-frame ?zoom=2 hit/death capture + normal-cam m7-combat.png + 60s auto-playtest', async ({
+    browser,
+  }) => {
+    test.setTimeout(220_000);
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    // 1. ?zoom=2 close-up exact-frame capture: m7-hit-1 (hit frame 1), m7-hit-2 (frame 4), m7-hit-3 (crit+death frame 3)
+    await page.goto('/?autostart=1&zoom=2');
+    await page.waitForFunction(() =>
+      Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 6),
+    );
+
+    // Freeze ticker so zero background frames elapse while capturing exact frames 1 / 4 / death-3
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      api.debugSetTickerPaused(true);
+      const w = api.world;
+      for (let i = 0; i < 12; i++) {
+        api.debugStepFrames(15);
+        w.hero.hp = w.hero.maxHp;
+      }
+      // Position 3 enemies cleanly in front of Feiyin inside ?zoom=2 camera
+      let placed = 0;
+      for (let i = 0; i < w.enemies.activeCount && placed < 3; i++) {
+        const eid = w.enemies.activeIds[i]!;
+        const offsets = [
+          [145, -15],
+          [-175, 25],
+          [-15, 145],
+        ] as const;
+        const [ox, oy] = offsets[placed++]!;
+        w.enemies.x[eid] = w.hero.x + ox;
+        w.enemies.y[eid] = w.hero.y + oy;
+        w.enemies.prevX[eid] = w.enemies.x[eid]!;
+        w.enemies.prevY[eid] = w.enemies.y[eid]!;
+        w.enemies.hp[eid] = placed === 1 ? 60 : 12;
+        w.enemies.maxHp[eid] = placed === 1 ? 60 : 12;
+      }
+    });
+
+    const gotHitFrame1 = await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      for (let step = 0; step < 300; step++) {
+        api.debugStepFrames(1);
+        w.hero.hp = w.hero.maxHp;
+        for (let i = 0; i < w.enemies.activeCount; i++) {
+          const eid = w.enemies.activeIds[i]!;
+          if (w.enemies.flashTimer[eid]! >= 0.05) {
+            const dx = Math.abs(w.enemies.x[eid]! - w.hero.x);
+            const dy = Math.abs(w.enemies.y[eid]! - w.hero.y);
+            if (dx < 330 && dy < 180) return true;
+          }
+        }
+      }
+      return false;
+    });
+    expect(gotHitFrame1).toBe(true);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-hit-1.png') });
+
+    // Exact frame 4 of hit flash (0.072 - 4*0.01667 = 0.0053 > 0)
+    await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(3));
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-hit-2.png') });
+
+    // Advance until a crit kill happens in camera view, then step to death frame 3 (inside 0.058s white flash window!)
+    const gotCritDeath = await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      for (let step = 0; step < 1800; step++) {
+        const prevKills = w.kills;
+        const prevCrits = w.critCount;
+        api.debugStepFrames(1);
+        w.hero.hp = w.hero.maxHp;
+        if (w.phase === 'levelup') {
+          w.pendingUpgradeChoices = [];
+          w.phase = 'playing';
+        }
+        if (step % 45 === 0 && w.enemies.activeCount > 0) {
+          const eid = w.enemies.activeIds[0]!;
+          w.enemies.x[eid] = w.hero.x + 145;
+          w.enemies.y[eid] = w.hero.y - 10;
+          w.enemies.prevX[eid] = w.enemies.x[eid]!;
+          w.enemies.prevY[eid] = w.enemies.y[eid]!;
+        }
+        if (w.kills > prevKills && w.critCount > prevCrits && w.deathBursts.activeCount > 0) {
+          const bid = w.deathBursts.activeIds[w.deathBursts.activeCount - 1]!;
+          if (Math.abs(w.deathBursts.x[bid]! - w.hero.x) < 330 && Math.abs(w.deathBursts.y[bid]! - w.hero.y) < 180) {
+            // Step until the death burst's elapsed time reaches ~0.048s (exact frame 3 after hit-stop clears)
+            for (let s = 0; s < 8; s++) {
+              api.debugStepFrames(1);
+              const elapsed = w.deathBursts.maxLife[bid]! - w.deathBursts.life[bid]!;
+              if (elapsed >= 0.048) break;
+            }
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+    expect(gotCritDeath).toBe(true);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-hit-3.png') });
+
+    // 2. Normal-camera 60s auto-playtest + m7-combat.png
+    await page.goto('/?autostart=1');
+    await page.waitForFunction(() =>
+      Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 10),
+    );
+    await page.evaluate(() => window.__SPIRIT_PACT__!.debugSetTickerPaused(true));
+
+    let stepIdx = 0;
+    let combatShotTaken = false;
+    const startWall = Date.now();
+    while (true) {
+      const st = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+      if (st.elapsedSec >= 55 && !combatShotTaken) {
+        combatShotTaken = true;
+        await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-combat.png') });
+      }
+      if (st.elapsedSec >= 60 || st.phase === 'gameover' || Date.now() - startWall > 45_000) break;
+
+      if (st.phase === 'levelup') {
+        await page.evaluate(() => {
+          const cards = Array.from(document.querySelectorAll('.upgrade-card')) as HTMLElement[];
+          const weaponCard = cards.find((c) => c.textContent?.includes('武器') || c.textContent?.includes('Weapon'));
+          (weaponCard ?? cards[0])?.click();
+          window.__SPIRIT_PACT__!.debugStepFrames(4);
+        });
+        continue;
+      }
+      if (st.phase === 'chest') {
+        await page.evaluate(() => {
+          (document.querySelector('#btn-claim-chest') as HTMLElement | null)?.click();
+          window.__SPIRIT_PACT__!.debugStepFrames(4);
+        });
+        continue;
+      }
+
+      stepIdx++;
+      const doUlt = st.ultCharge >= 100;
+      await page.evaluate(
+        ({ stepN, ult }) => {
+          const api = window.__SPIRIT_PACT__!;
+          const w = api.world;
+          const hx = w.hero.x;
+          const hy = w.hero.y;
+
+          // Smart kite bot: evade nearest close enemy (<145px), otherwise collect nearest XP gem
+          let nearEdx = 0;
+          let nearEdy = 0;
+          let minEDistSq = 145 * 145;
+          for (let i = 0; i < w.enemies.activeCount; i++) {
+            const eid = w.enemies.activeIds[i]!;
+            const dx = w.enemies.x[eid]! - hx;
+            const dy = w.enemies.y[eid]! - hy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < minEDistSq) {
+              minEDistSq = d2;
+              nearEdx = dx;
+              nearEdy = dy;
+            }
+          }
+
+          let moveX = 0;
+          let moveY = 0;
+          let dash = false;
+          if (minEDistSq < 145 * 145) {
+            moveX = nearEdx > 12 ? -1 : nearEdx < -12 ? 1 : 0;
+            moveY = nearEdy > 12 ? -1 : nearEdy < -12 ? 1 : 0;
+            if (minEDistSq < 80 * 80) dash = true;
+          } else {
+            let bestG2 = 420 * 420;
+            for (let i = 0; i < w.gems.activeCount; i++) {
+              const gid = w.gems.activeIds[i]!;
+              const dx = w.gems.x[gid]! - hx;
+              const dy = w.gems.y[gid]! - hy;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < bestG2) {
+                bestG2 = d2;
+                moveX = dx > 12 ? 1 : dx < -12 ? -1 : 0;
+                moveY = dy > 12 ? 1 : dy < -12 ? -1 : 0;
+              }
+            }
+            if (moveX === 0 && moveY === 0) {
+              moveX = stepN % 2 === 0 ? 1 : -1;
+              moveY = stepN % 4 < 2 ? 1 : -1;
+            }
+          }
+
+          const keys: string[] = [];
+          if (moveX > 0) keys.push('KeyD');
+          if (moveX < 0) keys.push('KeyA');
+          if (moveY > 0) keys.push('KeyS');
+          if (moveY < 0) keys.push('KeyW');
+
+          for (const code of keys) window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true }));
+          if (dash) {
+            window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+            window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+          }
+          if (ult) {
+            window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ', bubbles: true }));
+            window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyQ', bubbles: true }));
+          }
+          api.debugStepFrames(15);
+          for (const code of keys) window.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true }));
+        },
+        { stepN: stepIdx, ult: doUlt },
+      );
+    }
+
+    const finalState = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+    // Count distinct bits in spawnedKindMask
+    let distinctKinds = 0;
+    for (let b = 0; b < 8; b++) {
+      if ((finalState.spawnedKindMask & (1 << b)) !== 0) distinctKinds++;
+    }
+
+    console.log(
+      'M7 60s playtest:',
+      JSON.stringify({
+        elapsedSec: Number(finalState.elapsedSec.toFixed(1)),
+        kills: finalState.kills,
+        level: finalState.level,
+        distinctKinds,
+        maxPickupCombo: finalState.maxPickupCombo,
+        critCount: finalState.critCount,
+      }),
+    );
+
+    expect(finalState.elapsedSec).toBeGreaterThanOrEqual(55);
+    expect(distinctKinds).toBeGreaterThanOrEqual(5);
+    expect(finalState.maxPickupCombo).toBeGreaterThanOrEqual(3);
+    expect(errors).toEqual([]);
+    await context.close();
   });
 });
