@@ -192,9 +192,12 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm6-title.png') });
 
-    // 2. Char select (绯音 unlocked, 夜刃/青狐 locked)
+    // 2. Char select (all 3 heroes unlocked: Feiyin / Yoruha / Aoko)
     await page.locator('#btn-start-run').click();
     await expect(page.locator('#screen-charselect')).not.toHaveClass(/hidden/);
+    await expect(page.locator('#btn-select-hero-miko')).toBeEnabled();
+    await expect(page.locator('#btn-select-hero-ronin')).toBeEnabled();
+    await expect(page.locator('#btn-select-hero-kitsune')).toBeEnabled();
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm6-charselect.png') });
     await page.locator('#btn-select-hero-miko').click();
     await expect(page.locator('#game-hud')).not.toHaveClass(/hidden/);
@@ -1550,6 +1553,170 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         }
         await ctx.close();
       }
+    }
+  });
+
+  test('M11 Acceptance: 3-hero selector (desktop + mobile), 6-panel close-up motion strips for all 3 heroes & Ronin/Kitsune Ultimates', async ({
+    browser,
+  }) => {
+    const ROOT_ARTIFACT_DIR = path.resolve(process.cwd(), 'artifacts');
+    fs.mkdirSync(ROOT_ARTIFACT_DIR, { recursive: true });
+
+    // 1. CharSelect all 3 unlocked (Desktop 1280x720 + Mobile 390x667)
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      await page.goto('/');
+      await page.waitForFunction(() => Boolean(window.__SPIRIT_PACT__));
+      await page.locator('#btn-start-run').click();
+      await expect(page.locator('#screen-charselect')).not.toHaveClass(/hidden/);
+      await page.locator('[data-hero-card="hero_ronin"]').click();
+      await expect(page.locator('#charselect-showcase-name')).toContainText('夜刃');
+      await page.locator('[data-hero-card="hero_kitsune"]').click();
+      await expect(page.locator('#charselect-showcase-name')).toContainText('青狐');
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm11-charselect-all3.png') });
+      await ctx.close();
+
+      const mCtx = await browser.newContext({
+        viewport: { width: 390, height: 667 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      });
+      const mPage = await mCtx.newPage();
+      await mPage.goto('/');
+      await mPage.waitForFunction(() => Boolean(window.__SPIRIT_PACT__));
+      await mPage.locator('#btn-start-run').click();
+      await expect(mPage.locator('#screen-charselect')).not.toHaveClass(/hidden/);
+      await mPage.waitForTimeout(200);
+      await mPage.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm11-charselect-mobile.png') });
+      await mCtx.close();
+    }
+
+    // 2. 6-panel close-up motion strips for Feiyin / Yoruha / Aoko (?zoom=2.2)
+    const heroesToStrip: Array<{ id: 'hero_miko' | 'hero_ronin' | 'hero_kitsune'; outName: string }> = [
+      { id: 'hero_miko', outName: 'm11-motion-strip-feiyin.png' },
+      { id: 'hero_ronin', outName: 'm11-motion-strip-yoruha.png' },
+      { id: 'hero_kitsune', outName: 'm11-motion-strip-aoko.png' },
+    ];
+    for (const hs of heroesToStrip) {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      await page.goto(`/?autostart=1&hero=${hs.id}&zoom=2.2`);
+      await page.waitForFunction(
+        (hid) =>
+          Boolean(
+            window.__SPIRIT_PACT__ &&
+              window.__SPIRIT_PACT__.getState().heroId === hid &&
+              window.__SPIRIT_PACT__.getState().tickCount > 4,
+          ),
+        hs.id,
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        api.debugSetTickerPaused(true);
+        api.world.enemies.reset();
+        api.world.projectiles.reset();
+      });
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `sp-m11-${hs.id}-`));
+      const snapHeroPanel = async (idx: number) => {
+        const pos = await page.evaluate(() => window.__SPIRIT_PACT__!.debugGetHeroScreenPos());
+        const cropX = Math.max(0, Math.min(1280 - 360, Math.round(pos.x - 180)));
+        const cropY = Math.max(0, Math.min(720 - 360, Math.round(pos.y - 235)));
+        await page.screenshot({
+          path: path.join(tmpDir, `p-${String(idx).padStart(2, '0')}.png`),
+          clip: { x: cropX, y: cropY, width: 360, height: 360 },
+        });
+      };
+
+      // Panel 0: idle_right
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(3));
+      await snapHeroPanel(0);
+
+      // Panel 1: run_right_a
+      await page.keyboard.down('KeyD');
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(12));
+      await snapHeroPanel(1);
+
+      // Panel 2: run_right_b
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(9));
+      await snapHeroPanel(2);
+
+      // Panel 3: turn_to_left (mid-turn)
+      await page.keyboard.up('KeyD');
+      await page.keyboard.down('KeyA');
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(3));
+      await snapHeroPanel(3);
+
+      // Panel 4: run_left (leaning left)
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(14));
+      await snapHeroPanel(4);
+
+      // Panel 5: dash_left (dash pose leaning left)
+      await page.keyboard.press('Space');
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(4));
+      await snapHeroPanel(5);
+      await page.keyboard.up('KeyA');
+
+      const outPath = path.join(ROOT_ARTIFACT_DIR, hs.outName);
+      execFileSync('ffmpeg', [
+        '-y',
+        '-i',
+        path.join(tmpDir, 'p-%02d.png'),
+        '-vf',
+        'tile=6x1',
+        outPath,
+      ]);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await ctx.close();
+    }
+
+    // 3. Yoruha & Aoko Ultimate showcases
+    for (const ultCase of [
+      { id: 'hero_ronin', outName: 'm11-ult-ronin.png' },
+      { id: 'hero_kitsune', outName: 'm11-ult-kitsune.png' },
+    ] as const) {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      await page.goto(`/?autostart=1&hero=${ultCase.id}`);
+      await page.waitForFunction(
+        (hid) =>
+          Boolean(
+            window.__SPIRIT_PACT__ &&
+              window.__SPIRIT_PACT__.getState().heroId === hid &&
+              window.__SPIRIT_PACT__.getState().tickCount > 4,
+          ),
+        ultCase.id,
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        api.debugSetTickerPaused(true);
+        for (let k = 0; k < 18; k++) {
+          const ang = (k / 18) * Math.PI * 2;
+          const eid = w.enemies.alloc();
+          if (eid === -1) break;
+          w.enemies.kind[eid] = k % 5;
+          w.enemies.x[eid] = Math.cos(ang) * 195;
+          w.enemies.y[eid] = Math.sin(ang) * 150;
+          w.enemies.prevX[eid] = w.enemies.x[eid]!;
+          w.enemies.prevY[eid] = w.enemies.y[eid]!;
+          w.enemies.maxHp[eid] = 900;
+          w.enemies.hp[eid] = 900;
+          w.enemies.radius[eid] = 14;
+          w.enemies.speed[eid] = 40;
+          w.enemies.alpha[eid] = 1;
+        }
+        w.ultCharge = 100;
+      });
+      await page.keyboard.press('KeyQ');
+      await page.evaluate(
+        (steps) => window.__SPIRIT_PACT__!.debugStepFrames(steps),
+        ultCase.id === 'hero_kitsune' ? 16 : 8,
+      );
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, ultCase.outName) });
+      await ctx.close();
     }
   });
 });

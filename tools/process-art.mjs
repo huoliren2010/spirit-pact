@@ -46,12 +46,12 @@ function decodeImage(filePath) {
   return { w, h, rgba: new Uint8ClampedArray(buf) };
 }
 
-function encodeWebp(rgba, w, h, outPath, quality = 88, lossless = false) {
+function encodeWebp(rgba, w, h, outPath, quality = 88, lossless = false, alphaQuality = 96) {
   const tmpPng = path.join(os.tmpdir(), `spirit_pact_${Date.now()}_${Math.random().toString(36).slice(2)}.png`);
   fs.writeFileSync(tmpPng, encodePNG(w, h, rgba));
   const args = lossless
     ? ['-y', '-i', tmpPng, '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', outPath]
-    : ['-y', '-i', tmpPng, '-c:v', 'libwebp', '-quality', String(quality), '-alpha_quality', '96', '-compression_level', '6', outPath];
+    : ['-y', '-i', tmpPng, '-c:v', 'libwebp', '-quality', String(quality), '-alpha_quality', String(alphaQuality), '-compression_level', '6', outPath];
   execFileSync('ffmpeg', args, { stdio: 'ignore' });
   fs.unlinkSync(tmpPng);
 }
@@ -460,53 +460,321 @@ function addDarkOutline(sprite, pad = 2, outlineRgb = [8, 10, 22]) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Process Hero 12 Parts (hero_feiyin_parts.jpg, 4x3 grid -> 2x scale ~220px hero height)
+// 1. Process 3 Heroes 4x2 Sprite Sheets (Feiyin / Yoruha / Aoko -> 24 aligned frames)
 // ---------------------------------------------------------------------------
-const heroPartsImg = decodeImage(path.join(ART_DIR, 'hero_feiyin_parts.jpg'));
-const heroKeyed = chromaKeyAndDespill(heroPartsImg.rgba, heroPartsImg.w, heroPartsImg.h);
-
-const HERO_PART_NAMES = [
-  ['hero_head', 'hero_ponytail', 'hero_torso', 'hero_hakama'],
-  ['hero_arm_r_upper', 'hero_arm_r_fore', 'hero_arm_l_upper', 'hero_arm_l_talisman'],
-  ['hero_flap_a', 'hero_leg_a', 'hero_flap_b', 'hero_leg_b'],
-];
-// Scale proportions so assembled puppet stands ~220px tall in 2x atlas (= 110px in world space)
-const HERO_TARGET_MAX = {
-  hero_head: 74,
-  hero_ponytail: 108,
-  hero_torso: 82,
-  hero_hakama: 96,
-  hero_arm_r_upper: 74,
-  hero_arm_r_fore: 60,
-  hero_arm_l_upper: 74,
-  hero_arm_l_talisman: 68,
-  hero_flap_a: 74,
-  hero_leg_a: 70,
-  hero_flap_b: 72,
-  hero_leg_b: 70,
-};
-
 const atlasItems = [];
 const animGroups = {};
 
-const cellW = Math.floor(heroPartsImg.w / 4);
-const cellH = Math.floor(heroPartsImg.h / 3);
-for (let row = 0; row < 3; row++) {
-  for (let col = 0; col < 4; col++) {
-    const name = HERO_PART_NAMES[row][col];
-    const cellRgba = cropRegion(heroKeyed, heroPartsImg.w, col * cellW, row * cellH, cellW, cellH);
-    const trimmed = trimOpaqueBounds(cellRgba, cellW, cellH, 2);
-    const scaled = addDarkOutline(scaleToMaxDim(trimmed, HERO_TARGET_MAX[name]), 1);
-    atlasItems.push({
-      name,
-      w: scaled.w,
-      h: scaled.h,
-      rgba: scaled.rgba,
-      anchorX: 0.5,
-      anchorY: 0.5,
-    });
-    console.log(`Extracted ${name}: ${trimmed.w}x${trimmed.h} -> ${scaled.w}x${scaled.h}`);
+function findBestCutValley(counts, approx, maxDelta, minBound, maxBound) {
+  let bestIdx = approx;
+  let bestCount = Infinity;
+  const lo = Math.max(minBound, approx - maxDelta);
+  const hi = Math.min(maxBound, approx + maxDelta);
+  for (let i = lo; i <= hi; i++) {
+    if (counts[i] < bestCount) {
+      bestCount = counts[i];
+      bestIdx = i;
+    }
   }
+  return bestIdx;
+}
+
+function cleanCellArtifacts(rgba, cw, ch, hasLeftCut, hasRightCut, hasTopCut, hasBottomCut) {
+  const out = new Uint8ClampedArray(rgba);
+  const visited = new Uint8Array(cw * ch);
+  const stack = new Int32Array(cw * ch);
+  const comps = [];
+
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const start = y * cw + x;
+      if (visited[start] || out[start * 4 + 3] <= 10) continue;
+      let sp = 0;
+      stack[sp++] = start;
+      visited[start] = 1;
+      let minX = x;
+      let maxX = x;
+      let minY = y;
+      let maxY = y;
+      const pixels = [];
+
+      while (sp > 0) {
+        const cur = stack[--sp];
+        pixels.push(cur);
+        const cx = cur % cw;
+        const cy = (cur - cx) / cw;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        if (cx > 0 && !visited[cur - 1] && out[(cur - 1) * 4 + 3] > 10) {
+          visited[cur - 1] = 1;
+          stack[sp++] = cur - 1;
+        }
+        if (cx + 1 < cw && !visited[cur + 1] && out[(cur + 1) * 4 + 3] > 10) {
+          visited[cur + 1] = 1;
+          stack[sp++] = cur + 1;
+        }
+        if (cy > 0 && !visited[cur - cw] && out[(cur - cw) * 4 + 3] > 10) {
+          visited[cur - cw] = 1;
+          stack[sp++] = cur - cw;
+        }
+        if (cy + 1 < ch && !visited[cur + cw] && out[(cur + cw) * 4 + 3] > 10) {
+          visited[cur + cw] = 1;
+          stack[sp++] = cur + cw;
+        }
+      }
+      comps.push({ minX, maxX, minY, maxY, pixels });
+    }
+  }
+
+  let largestArea = 0;
+  for (const c of comps) {
+    if (c.pixels.length > largestArea) largestArea = c.pixels.length;
+  }
+
+  for (const c of comps) {
+    const area = c.pixels.length;
+    const isTinySpeck = area < 40;
+    const touchesCutSeam =
+      area < largestArea * 0.45 &&
+      ((hasLeftCut && c.minX <= 2) ||
+        (hasRightCut && c.maxX >= cw - 3) ||
+        (hasTopCut && c.minY <= 2) ||
+        (hasBottomCut && c.maxY >= ch - 3));
+    if (isTinySpeck || touchesCutSeam) {
+      for (const p of c.pixels) {
+        const i = p * 4;
+        out[i] = 0;
+        out[i + 1] = 0;
+        out[i + 2] = 0;
+        out[i + 3] = 0;
+      }
+    }
+  }
+  return out;
+}
+
+function computeHeroAnchors(rgba, w, h) {
+  const yStart = Math.floor(0.15 * h);
+  const yEnd = Math.ceil(0.65 * h);
+  let sumX = 0;
+  let count = 0;
+  for (let y = yStart; y <= Math.min(h - 1, yEnd); y++) {
+    for (let x = 0; x < w; x++) {
+      if (rgba[(y * w + x) * 4 + 3] > 20) {
+        sumX += x;
+        count += 1;
+      }
+    }
+  }
+  const rawAnchorX = count > 0 ? sumX / count / w : 0.5;
+  const anchorX = Number(Math.max(0.3, Math.min(0.7, rawAnchorX)).toFixed(4));
+
+  let maxOpaqueY = h - 1;
+  for (let y = h - 1; y >= 0; y--) {
+    let found = false;
+    for (let x = 0; x < w; x++) {
+      if (rgba[(y * w + x) * 4 + 3] > 20) {
+        found = true;
+        break;
+      }
+    }
+    if (found) {
+      maxOpaqueY = y;
+      break;
+    }
+  }
+  const anchorY = Number(((maxOpaqueY + 1) / h).toFixed(4));
+  return { anchorX, anchorY };
+}
+
+const HERO_SHEET_SPECS = [
+  { file: 'hero_miko_sheet.jpg', prefix: 'hero_miko', label: 'miko' },
+  { file: 'hero_yoruha_sheet.jpg', prefix: 'hero_ronin', label: 'ronin' },
+  { file: 'hero_aoko_sheet.jpg', prefix: 'hero_kitsune', label: 'kitsune' },
+];
+const HERO_FRAME_ORDER = [
+  ['run_0', 'run_1', 'run_2', 'run_3'],
+  ['run_4', 'run_5', 'idle_0', 'dash_0'],
+];
+const HERO_TARGET_H = 188;
+const heroContactEntries = [];
+
+for (const spec of HERO_SHEET_SPECS) {
+  const sheetImg = decodeImage(path.join(ART_DIR, spec.file));
+  const keyed = chromaKeyAndDespill(sheetImg.rgba, sheetImg.w, sheetImg.h, {
+    hardExcess: 42,
+    softExcess: 16,
+    minGreen: 75,
+  });
+
+  // Valley-aware 4x2 grid splitting (+/- 6% search around [0.25, 0.50, 0.75] and [0.50])
+  const colCounts = new Int32Array(sheetImg.w);
+  const rowCounts = new Int32Array(sheetImg.h);
+  for (let y = 0; y < sheetImg.h; y++) {
+    let rc = 0;
+    for (let x = 0; x < sheetImg.w; x++) {
+      if (keyed[(y * sheetImg.w + x) * 4 + 3] > 20) {
+        rc++;
+        colCounts[x]++;
+      }
+    }
+    rowCounts[y] = rc;
+  }
+
+  const maxDx = Math.round(sheetImg.w * 0.06);
+  const maxDy = Math.round(sheetImg.h * 0.06);
+  const xCuts = [
+    0,
+    findBestCutValley(colCounts, Math.round(sheetImg.w * 0.25), maxDx, 1, sheetImg.w - 2),
+    findBestCutValley(colCounts, Math.round(sheetImg.w * 0.5), maxDx, 1, sheetImg.w - 2),
+    findBestCutValley(colCounts, Math.round(sheetImg.w * 0.75), maxDx, 1, sheetImg.w - 2),
+    sheetImg.w,
+  ];
+  const yCuts = [
+    0,
+    findBestCutValley(rowCounts, Math.round(sheetImg.h * 0.5), maxDy, 1, sheetImg.h - 2),
+    sheetImg.h,
+  ];
+
+  const rawCells = [];
+  const standRunHeights = [];
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 4; col++) {
+      const suffix = HERO_FRAME_ORDER[row][col];
+      const x0 = xCuts[col];
+      const x1 = xCuts[col + 1];
+      const y0 = yCuts[row];
+      const y1 = yCuts[row + 1];
+      const cw = x1 - x0;
+      const ch = y1 - y0;
+      const cellRgba = cropRegion(keyed, sheetImg.w, x0, y0, cw, ch);
+      const cleaned = cleanCellArtifacts(
+        cellRgba,
+        cw,
+        ch,
+        col > 0,
+        col < 3,
+        row > 0,
+        row < 1,
+      );
+      const trimmed = trimOpaqueBounds(cleaned, cw, ch, 2);
+      rawCells.push({ suffix, trimmed });
+      if (suffix !== 'dash_0') standRunHeights.push(trimmed.h);
+    }
+  }
+
+  const sortedHeights = [...standRunHeights].sort((a, b) => a - b);
+  const medianH = sortedHeights[Math.floor(sortedHeights.length / 2)];
+  const rowEntries = [];
+
+  for (const { suffix, trimmed } of rawCells) {
+    let scale = HERO_TARGET_H / medianH;
+    const estH = trimmed.h * scale;
+    if (suffix === 'dash_0') {
+      if (estH < 0.72 * HERO_TARGET_H) scale = (0.72 * HERO_TARGET_H) / trimmed.h;
+      else if (estH > 1.02 * HERO_TARGET_H) scale = (1.02 * HERO_TARGET_H) / trimmed.h;
+    } else {
+      if (estH < 0.92 * HERO_TARGET_H) scale = (0.92 * HERO_TARGET_H) / trimmed.h;
+      else if (estH > 1.08 * HERO_TARGET_H) scale = (1.08 * HERO_TARGET_H) / trimmed.h;
+    }
+
+    const dw = Math.max(1, Math.round(trimmed.w * scale));
+    const dh = Math.max(1, Math.round(trimmed.h * scale));
+    const resized = { w: dw, h: dh, rgba: resizeRgba(trimmed.rgba, trimmed.w, trimmed.h, dw, dh) };
+    const outlined = addDarkOutline(resized, 1, [8, 10, 22]);
+    const { anchorX, anchorY } = computeHeroAnchors(outlined.rgba, outlined.w, outlined.h);
+    const frameName = `${spec.prefix}_${suffix}`;
+    atlasItems.push({
+      name: frameName,
+      w: outlined.w,
+      h: outlined.h,
+      rgba: outlined.rgba,
+      anchorX,
+      anchorY,
+    });
+    rowEntries.push({
+      label: `${spec.label}:${suffix}`,
+      w: outlined.w,
+      h: outlined.h,
+      rgba: outlined.rgba,
+      anchorX,
+      anchorY,
+    });
+    console.log(
+      `Extracted ${frameName}: ${trimmed.w}x${trimmed.h} -> ${outlined.w}x${outlined.h} (anchor=${anchorX},${anchorY})`,
+    );
+  }
+  heroContactEntries.push(rowEntries);
+}
+
+// Export diagnostic contact sheet -> artifacts/m11-hero-frames.png
+{
+  const ARTIFACTS_ROOT = path.join(PROJECT_ROOT, 'artifacts');
+  fs.mkdirSync(ARTIFACTS_ROOT, { recursive: true });
+  const cellW = 220;
+  const cellH = 240;
+  const cardW = cellW * 8;
+  const cardH = cellH * 3;
+  const sheet = new Uint8ClampedArray(cardW * cardH * 4);
+  for (let i = 0; i < cardW * cardH; i++) {
+    const idx = i * 4;
+    sheet[idx] = 11;
+    sheet[idx + 1] = 15;
+    sheet[idx + 2] = 31;
+    sheet[idx + 3] = 255;
+  }
+
+  const drawRect = (rx, ry, rw, rh, r, g, b, a = 255) => {
+    for (let y = Math.max(0, ry); y < Math.min(cardH, ry + rh); y++) {
+      for (let x = Math.max(0, rx); x < Math.min(cardW, rx + rw); x++) {
+        const idx = (y * cardW + x) * 4;
+        const k = a / 255;
+        sheet[idx] = Math.round(sheet[idx] * (1 - k) + r * k);
+        sheet[idx + 1] = Math.round(sheet[idx + 1] * (1 - k) + g * k);
+        sheet[idx + 2] = Math.round(sheet[idx + 2] * (1 - k) + b * k);
+      }
+    }
+  };
+
+  for (let row = 0; row < 3; row++) {
+    const baseY = row * cellH + 206;
+    drawRect(0, baseY, cardW, 2, 61, 245, 255, 220); // shared cyan ground baseline
+    for (let col = 0; col < 8; col++) {
+      const cx = col * cellW;
+      const cy = row * cellH;
+      drawRect(cx, cy, 1, cellH, 36, 48, 84, 180); // cell grid line
+      const item = heroContactEntries[row][col];
+      const anchorPxX = Math.round(item.anchorX * item.w);
+      const anchorPxY = Math.round(item.anchorY * item.h);
+      const dstX = cx + Math.round(cellW * 0.5) - anchorPxX;
+      const dstY = baseY - anchorPxY;
+      for (let sy = 0; sy < item.h; sy++) {
+        const ty = dstY + sy;
+        if (ty < 0 || ty >= cardH) continue;
+        for (let sx = 0; sx < item.w; sx++) {
+          const tx = dstX + sx;
+          if (tx < 0 || tx >= cardW) continue;
+          const si = (sy * item.w + sx) * 4;
+          const sa = item.rgba[si + 3] / 255;
+          if (sa <= 0) continue;
+          const ti = (ty * cardW + tx) * 4;
+          sheet[ti] = Math.round(item.rgba[si] * sa + sheet[ti] * (1 - sa));
+          sheet[ti + 1] = Math.round(item.rgba[si + 1] * sa + sheet[ti + 1] * (1 - sa));
+          sheet[ti + 2] = Math.round(item.rgba[si + 2] * sa + sheet[ti + 2] * (1 - sa));
+        }
+      }
+      // Crisp red crosshair at exact anchor point
+      const ax = cx + Math.round(cellW * 0.5);
+      drawRect(ax - 8, baseY - 1, 17, 3, 255, 43, 74, 255);
+      drawRect(ax - 1, baseY - 8, 3, 17, 255, 43, 74, 255);
+    }
+  }
+  const contactPath = path.join(ARTIFACTS_ROOT, 'm11-hero-frames.png');
+  fs.writeFileSync(contactPath, encodePNG(cardW, cardH, sheet));
+  console.log(`Exported diagnostic contact sheet: ${contactPath} (${cardW}x${cardH})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1184,7 +1452,7 @@ for (const item of atlasItems) {
 
 const mainAtlasWebp = path.join(OUT_DIR, 'main-atlas.webp');
 const mainAtlasJson = path.join(OUT_DIR, 'main-atlas.json');
-encodeWebp(atlasRgba, ATLAS_W, ATLAS_H, mainAtlasWebp, 94, false);
+encodeWebp(atlasRgba, ATLAS_W, ATLAS_H, mainAtlasWebp, 86, false, 94);
 
 fs.writeFileSync(
   mainAtlasJson,
@@ -1276,56 +1544,92 @@ const floorWebp = path.join(OUT_DIR, 'floor-tile.webp');
 encodeWebp(floorResized, floorTarget, floorTarget, floorWebp, 80, false);
 
 // ---------------------------------------------------------------------------
-// 9. Portrait Crop from hero_feiyin_concept.jpg (<= 80KB WebP)
+// 9. 3-Hero Portraits (256x256 q88) & Standees (maxDim 520, defringed + 1px dark outline, q86)
 // ---------------------------------------------------------------------------
-const conceptImg = decodeImage(path.join(ART_DIR, 'hero_feiyin_concept.jpg'));
-const conceptKeyed = chromaKeyAndDespill(conceptImg.rgba, conceptImg.w, conceptImg.h, {
-  hardExcess: 42,
-  softExcess: 18,
-});
-const conceptTrimmed = trimOpaqueBounds(conceptKeyed, conceptImg.w, conceptImg.h, 14);
-// Crop upper portrait square centered on Feiyin's face, ponytail, shoulders & talisman with clean padding
-const cropSide = Math.min(conceptTrimmed.w, Math.round(conceptTrimmed.h * 0.62));
-const cropX = Math.max(0, Math.min(conceptTrimmed.w - cropSide, Math.round((conceptTrimmed.w - cropSide) * 0.48)));
-const cropY = 0;
-const portraitRaw = cropRegion(conceptTrimmed.rgba, conceptTrimmed.w, cropX, cropY, cropSide, cropSide);
-const portraitResized = resizeRgba(portraitRaw, cropSide, cropSide, 256, 256);
-// Composite onto subtle dark-indigo shrine vignette so portrait card has zero alpha halos
-const portraitBg = new Uint8ClampedArray(256 * 256 * 4);
-for (let y = 0; y < 256; y++) {
-  for (let x = 0; x < 256; x++) {
-    const i = (y * 256 + x) * 4;
-    const d = Math.hypot(x - 128, y - 110) / 160;
-    const glow = Math.max(0, 1 - d);
-    const bgR = Math.round(11 + glow * 26);
-    const bgG = Math.round(15 + glow * 22);
-    const bgB = Math.round(31 + glow * 44);
-    const a = portraitResized[i + 3] / 255;
-    portraitBg[i] = Math.round(portraitResized[i] * a + bgR * (1 - a));
-    portraitBg[i + 1] = Math.round(portraitResized[i + 1] * a + bgG * (1 - a));
-    portraitBg[i + 2] = Math.round(portraitResized[i + 2] * a + bgB * (1 - a));
-    portraitBg[i + 3] = 255;
-  }
-}
-const portraitWebp = path.join(OUT_DIR, 'hero-feiyin-portrait.webp');
-encodeWebp(portraitBg, 256, 256, portraitWebp, 90, false);
+const HERO_CONCEPT_SPECS = [
+  {
+    src: 'hero_feiyin_concept.jpg',
+    portraitOut: 'hero-feiyin-portrait.webp',
+    standOut: 'hero-feiyin-stand.webp',
+    cropRatioH: 0.6,
+    cropBiasX: 0.48,
+    glowBase: [11, 15, 31],
+    glowTint: [34, 14, 38],
+  },
+  {
+    src: 'hero_yoruha_concept.jpg',
+    portraitOut: 'hero-yoruha-portrait.webp',
+    standOut: 'hero-yoruha-stand.webp',
+    cropRatioH: 0.54,
+    cropBiasX: 0.42,
+    glowBase: [8, 16, 34],
+    glowTint: [14, 38, 56],
+  },
+  {
+    src: 'hero_aoko_concept.jpg',
+    portraitOut: 'hero-aoko-portrait.webp',
+    standOut: 'hero-aoko-stand.webp',
+    cropRatioH: 0.52,
+    cropBiasX: 0.52,
+    glowBase: [20, 12, 36],
+    glowTint: [44, 28, 30],
+  },
+];
 
-// Full-body cutout standee for Title & CharSelect showcase (defringe grey edges with subtle dark contour)
-const standScaledRaw = scaleToMaxDim(conceptTrimmed, 560);
-for (let i = 0; i < standScaledRaw.w * standScaledRaw.h; i++) {
-  const idx = i * 4;
-  const a = standScaledRaw.rgba[idx + 3];
-  if (a > 0 && a < 210) {
-    // Defringe semi-transparent boundary pixels toward dark ink so no white/grey matte halo appears
-    const k = a / 210;
-    standScaledRaw.rgba[idx] = Math.round(standScaledRaw.rgba[idx] * k + 11 * (1 - k));
-    standScaledRaw.rgba[idx + 1] = Math.round(standScaledRaw.rgba[idx + 1] * k + 15 * (1 - k));
-    standScaledRaw.rgba[idx + 2] = Math.round(standScaledRaw.rgba[idx + 2] * k + 31 * (1 - k));
+const standAndPortraitBytes = [];
+for (const hSpec of HERO_CONCEPT_SPECS) {
+  const cImg = decodeImage(path.join(ART_DIR, hSpec.src));
+  const cKeyed = chromaKeyAndDespill(cImg.rgba, cImg.w, cImg.h, {
+    hardExcess: 42,
+    softExcess: 16,
+    minGreen: 75,
+  });
+  const cTrimmed = trimOpaqueBounds(cKeyed, cImg.w, cImg.h, 12);
+
+  // Portrait crop (256x256 with hero-specific dark glow)
+  const cropSide = Math.min(cTrimmed.w, Math.round(cTrimmed.h * hSpec.cropRatioH));
+  const cropX = Math.max(
+    0,
+    Math.min(cTrimmed.w - cropSide, Math.round((cTrimmed.w - cropSide) * hSpec.cropBiasX)),
+  );
+  const portraitRaw = cropRegion(cTrimmed.rgba, cTrimmed.w, cropX, 0, cropSide, cropSide);
+  const portraitResized = resizeRgba(portraitRaw, cropSide, cropSide, 256, 256);
+  const portraitBg = new Uint8ClampedArray(256 * 256 * 4);
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const i = (y * 256 + x) * 4;
+      const d = Math.hypot(x - 128, y - 110) / 160;
+      const glow = Math.max(0, 1 - d);
+      const bgR = Math.round(hSpec.glowBase[0] + glow * hSpec.glowTint[0]);
+      const bgG = Math.round(hSpec.glowBase[1] + glow * hSpec.glowTint[1]);
+      const bgB = Math.round(hSpec.glowBase[2] + glow * hSpec.glowTint[2]);
+      const a = portraitResized[i + 3] / 255;
+      portraitBg[i] = Math.round(portraitResized[i] * a + bgR * (1 - a));
+      portraitBg[i + 1] = Math.round(portraitResized[i + 1] * a + bgG * (1 - a));
+      portraitBg[i + 2] = Math.round(portraitResized[i + 2] * a + bgB * (1 - a));
+      portraitBg[i + 3] = 255;
+    }
   }
+  const pOut = path.join(OUT_DIR, hSpec.portraitOut);
+  encodeWebp(portraitBg, 256, 256, pOut, 88, false);
+
+  // Full-body cutout standee (maxDim 520, defringed + 1px dark outline, q86)
+  const standRaw = scaleToMaxDim(cTrimmed, 520);
+  for (let i = 0; i < standRaw.w * standRaw.h; i++) {
+    const idx = i * 4;
+    const a = standRaw.rgba[idx + 3];
+    if (a > 0 && a < 235) {
+      const k = Math.pow(a / 235, 1.5);
+      standRaw.rgba[idx] = Math.round(standRaw.rgba[idx] * k + 11 * (1 - k));
+      standRaw.rgba[idx + 1] = Math.round(standRaw.rgba[idx + 1] * k + 15 * (1 - k));
+      standRaw.rgba[idx + 2] = Math.round(standRaw.rgba[idx + 2] * k + 31 * (1 - k));
+    }
+  }
+  const standOutlined = addDarkOutline(standRaw, 1, [11, 15, 31]);
+  const sOut = path.join(OUT_DIR, hSpec.standOut);
+  encodeWebp(standOutlined.rgba, standOutlined.w, standOutlined.h, sOut, 86, false, 94);
+  standAndPortraitBytes.push({ pOut, sOut, sw: standOutlined.w, sh: standOutlined.h });
 }
-const standScaled = addDarkOutline(standScaledRaw, 1, [11, 15, 31]);
-const standWebp = path.join(OUT_DIR, 'hero-feiyin-stand.webp');
-encodeWebp(standScaled.rgba, standScaled.w, standScaled.h, standWebp, 94, false);
 
 // Clean up legacy M3/M4 standalone fx-atlas files so only unified main-atlas remains
 for (const oldFile of ['fx-atlas.webp', 'fx-atlas.json']) {
@@ -1338,11 +1642,10 @@ console.log('--- Art Atlas Summary ---');
 console.log(`main-atlas.webp (${ATLAS_W}x${ATLAS_H}, ${atlasItems.length} frames): ${statKb(mainAtlasWebp)} KB`);
 console.log(`main-atlas.json: ${statKb(mainAtlasJson)} KB`);
 console.log(`floor-tile.webp (${floorTarget}x${floorTarget}): ${statKb(floorWebp)} KB`);
-console.log(`hero-feiyin-portrait.webp (256x256): ${statKb(portraitWebp)} KB`);
-console.log(`hero-feiyin-stand.webp (${standScaled.w}x${standScaled.h}): ${statKb(standWebp)} KB`);
-const totalBytes =
-  fs.statSync(mainAtlasWebp).size +
-  fs.statSync(floorWebp).size +
-  fs.statSync(portraitWebp).size +
-  fs.statSync(standWebp).size;
+let totalBytes = fs.statSync(mainAtlasWebp).size + fs.statSync(floorWebp).size;
+for (const sp of standAndPortraitBytes) {
+  console.log(`${path.basename(sp.pOut)} (256x256): ${statKb(sp.pOut)} KB`);
+  console.log(`${path.basename(sp.sOut)} (${sp.sw}x${sp.sh}): ${statKb(sp.sOut)} KB`);
+  totalBytes += fs.statSync(sp.pOut).size + fs.statSync(sp.sOut).size;
+}
 console.log(`Total WebP art+vfx size: ${(totalBytes / 1024).toFixed(2)} KB (${(totalBytes / 1024 / 1024).toFixed(2)} MB)`);

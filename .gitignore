@@ -6,3 +6,4 @@ playwright-report/
 .briefs/
 .DS_Store
 *.log
+artifacts/

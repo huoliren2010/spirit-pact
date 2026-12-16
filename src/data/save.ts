@@ -1,3 +1,5 @@
+import type { HeroId } from './heroes.ts';
+
 export type ShopUpgradeId = 'hp' | 'damage' | 'speed' | 'pickup' | 'cooldown' | 'revive';
 export type Language = 'zh' | 'en';
 export type ShakeScale = 0 | 0.5 | 1;
@@ -42,6 +44,7 @@ export type ShopLevels = Record<ShopUpgradeId, number>;
 
 export interface SaveData {
   version: 1;
+  selectedHeroId: HeroId;
   stardust: number;
   bestTimeSec: number;
   bestKills: number;
@@ -140,6 +143,7 @@ export const SHOP_ITEM_MAP: Record<ShopUpgradeId, ShopItemDefinition> = {
 export function createDefaultSave(): SaveData {
   return {
     version: 1,
+    selectedHeroId: 'hero_miko',
     stardust: 0,
     bestTimeSec: 0,
     bestKills: 0,
@@ -179,6 +183,10 @@ export function loadSave(storage?: StorageLike | null): SaveData {
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     return {
       version: 1,
+      selectedHeroId:
+        parsed.selectedHeroId === 'hero_ronin' || parsed.selectedHeroId === 'hero_kitsune'
+          ? parsed.selectedHeroId
+          : 'hero_miko',
       stardust: typeof parsed.stardust === 'number' && parsed.stardust >= 0 ? Math.floor(parsed.stardust) : 0,
       bestTimeSec: typeof parsed.bestTimeSec === 'number' && parsed.bestTimeSec >= 0 ? parsed.bestTimeSec : 0,
       bestKills: typeof parsed.bestKills === 'number' && parsed.bestKills >= 0 ? Math.floor(parsed.bestKills) : 0,

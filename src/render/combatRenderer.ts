@@ -115,10 +115,13 @@ export class CombatRenderer {
   private readonly pickupShadows: Sprite[] = [];
   private readonly pickupGlows: Sprite[] = [];
   private readonly pickupPulseGfx = new Graphics();
+  private readonly afterimageSprites: Sprite[] = [];
+  private readonly textures: Record<string, Texture>;
 
   private static fontInstalled = false;
 
   constructor(textures: Record<string, Texture>) {
+    this.textures = textures;
     if (!CombatRenderer.fontInstalled) {
       BitmapFont.install({
         name: 'DamageFont',
@@ -330,6 +333,12 @@ export class CombatRenderer {
     }
 
     this.vfxLayer.addChild(this.pickupPulseGfx);
+    for (let i = 0; i < 8; i++) {
+      const sp = new Sprite(req('hero_miko_idle_0'));
+      sp.visible = false;
+      this.vfxLayer.addChild(sp);
+      this.afterimageSprites.push(sp);
+    }
     this.vfxLayer.addChild(this.synergyFxGfx);
     this.additiveVfxGfx.blendMode = 'add';
     this.vfxLayer.addChild(this.additiveVfxGfx);
@@ -511,11 +520,19 @@ export class CombatRenderer {
       }
 
       const enemyAlpha = e.alpha[id]!;
+      const isBurning = e.burnTimer[id]! > 0;
       const nearThreatTint =
         !isFlash && Math.hypot(rx - hx, ry - hy) < 105 && Math.sin(world.elapsedSec * 24 + id) > 0.35
           ? 0xffb3c1
-          : 0xffffff;
+          : !isFlash && isBurning
+            ? 0x7df9ff
+            : 0xffffff;
       p.tint = packRgbaTint(nearThreatTint, enemyAlpha);
+      if (isBurning) {
+        this.slamTelegraphGfx
+          .circle(rx, ry - 12, (e.radius[id]! || 14) + 5 + Math.sin(world.elapsedSec * 22 + id) * 2)
+          .stroke({ width: 2.2, color: 0x3df5ff, alpha: 0.72 });
+      }
 
       p.x = rx;
       p.y = ry + bobY;
@@ -747,12 +764,13 @@ export class CombatRenderer {
         world.passives,
         'evo_blade_ring',
       );
+      const orbitR = bStats.speedOrRadius * (1 + world.heroDef.aoeBonus);
       const count = Math.min(bStats.count, this.bladeRingPool.length);
       for (let k = 0; k < count; k++) {
         const ang = world.bladeRingAngle + (k / count) * Math.PI * 2;
         const bp = this.bladeRingPool[k]!;
-        bp.x = hx + Math.cos(ang) * bStats.speedOrRadius;
-        bp.y = hy + Math.sin(ang) * bStats.speedOrRadius;
+        bp.x = hx + Math.cos(ang) * orbitR;
+        bp.y = hy + Math.sin(ang) * orbitR;
         bp.scaleX = 0.96;
         bp.scaleY = 0.96;
         bp.tint = packRgbaTint(0x7df9ff, 1);
@@ -780,11 +798,12 @@ export class CombatRenderer {
             : FOX_LV_TINTS[clamp(foxLv, 1, 5) - 1] ?? 0xffffff;
       const fTint = packRgbaTint(fTintColor, 1);
 
+      const foxOrbitR = stats.speedOrRadius * (1 + world.heroDef.aoeBonus);
       for (let k = 0; k < count; k++) {
         const ang = world.foxfireAngle + (k / count) * Math.PI * 2;
         const fp = this.foxfirePool[k]!;
-        fp.x = hx + Math.cos(ang) * (stats.speedOrRadius * 1.15);
-        fp.y = hy + Math.sin(ang) * (stats.speedOrRadius * 1.15);
+        fp.x = hx + Math.cos(ang) * (foxOrbitR * 1.15);
+        fp.y = hy + Math.sin(ang) * (foxOrbitR * 1.15);
         fp.scaleX = fScale;
         fp.scaleY = fScale;
         fp.tint = fTint;
@@ -1028,8 +1047,108 @@ export class CombatRenderer {
       }
     }
 
-    // 6. Ultimate ("百鬼祓除"): Giant rotating Crimson-Gold/Indigo Yin-Yang Taijitu + Bagua + 8 Vertical Light Pillars
-    if (world.ultAnimTimer > 0) {
+    // 6. Hero-Specific Ultimates
+    if (world.heroDef.id === 'hero_ronin') {
+      // Yoruha: 居合·千影瞬斩 (crisscrossing ice-cyan/white/gold iaido slash beams + slash wave ring)
+      if (world.ultAnimTimer > 0) {
+        const ut = 1 - clamp(world.ultAnimTimer / 0.95, 0, 1);
+        const ua = clamp(world.ultAnimTimer / 0.4, 0, 1);
+        const ux = world.ultOriginX;
+        const uy = world.ultOriginY;
+        const waveR = 110 + ut * 420;
+        this.additiveVfxGfx
+          .circle(ux, uy, waveR)
+          .stroke({ width: 5.5 * ua, color: 0x5efce8, alpha: ua * 0.85 })
+          .circle(ux, uy, waveR * 0.88)
+          .stroke({ width: 3.0 * ua, color: 0xffd36b, alpha: ua * 0.82 });
+      }
+      for (let bi = 0; bi < world.ultSlashBeams.length; bi++) {
+        const beam = world.ultSlashBeams[bi]!;
+        const ba = clamp(beam.life / beam.maxLife, 0, 1);
+        const isGoldBeam = bi % 3 === 0;
+        const outerCol = isGoldBeam ? 0xffd36b : 0x5efce8;
+        this.synergyFxGfx
+          .moveTo(beam.x1, beam.y1)
+          .lineTo(beam.x2, beam.y2)
+          .stroke({ width: beam.width * (0.75 + ba * 0.65), color: outerCol, alpha: ba * 0.82 });
+        this.additiveVfxGfx
+          .moveTo(beam.x1, beam.y1)
+          .lineTo(beam.x2, beam.y2)
+          .stroke({ width: beam.width * (0.55 + ba * 0.45), color: outerCol, alpha: ba * 0.65 })
+          .moveTo(beam.x1, beam.y1)
+          .lineTo(beam.x2, beam.y2)
+          .stroke({ width: Math.max(2.2, beam.width * 0.28 * ba), color: 0xffffff, alpha: ba * 0.96 });
+      }
+    } else if (world.heroDef.id === 'hero_kitsune') {
+      // Aoko: 九尾天火阵 (violet-gold 9-tailed fox seal + falling meteors)
+      if (world.ultAnimTimer > 0) {
+        const ut = 1 - clamp(world.ultAnimTimer / 1.1, 0, 1);
+        const ua = clamp(world.ultAnimTimer / 0.45, 0, 1);
+        const ux = world.ultOriginX;
+        const uy = world.ultOriginY;
+        const sealR = 160 + Math.sin(Math.min(1, ut * 2.1) * Math.PI * 0.5) * 95;
+        const spin = ut * Math.PI * 1.1;
+
+        this.synergyFxGfx
+          .circle(ux, uy, sealR)
+          .fill({ color: 0x3b0764, alpha: ua * 0.42 })
+          .stroke({ width: 4, color: 0xffd36b, alpha: ua * 0.92 })
+          .circle(ux, uy, sealR * 0.78)
+          .stroke({ width: 3, color: 0xa855f7, alpha: ua * 0.85 });
+        this.additiveVfxGfx
+          .circle(ux, uy, sealR * 0.88)
+          .stroke({ width: 3.5, color: 0x9333ea, alpha: ua * 0.85 })
+          .circle(ux, uy, sealR * 0.62)
+          .stroke({ width: 2.5, color: 0xffd36b, alpha: ua * 0.78 });
+
+        // 9 stylized violet-gold glowing fox tails radiating outward from the seal
+        for (let k = 0; k < 9; k++) {
+          const ang = spin + (k / 9) * Math.PI * 2;
+          const midR = sealR * 0.78;
+          const tipR = sealR * 1.18;
+          const mx = ux + Math.cos(ang + 0.18) * midR;
+          const my = uy + Math.sin(ang + 0.18) * midR;
+          const tx = ux + Math.cos(ang) * tipR;
+          const ty = uy + Math.sin(ang) * tipR;
+          const tailCol = k % 2 === 0 ? 0xa855f7 : 0xffd36b;
+          this.synergyFxGfx
+            .moveTo(ux + Math.cos(ang) * 26, uy + Math.sin(ang) * 26)
+            .lineTo(mx, my)
+            .lineTo(tx, ty)
+            .stroke({ width: 10 * ua, color: tailCol, alpha: ua * 0.8 });
+          this.additiveVfxGfx
+            .moveTo(ux + Math.cos(ang) * 26, uy + Math.sin(ang) * 26)
+            .lineTo(mx, my)
+            .lineTo(tx, ty)
+            .stroke({ width: 5 * ua, color: 0xffd36b, alpha: ua * 0.72 })
+            .moveTo(ux + Math.cos(ang) * 26, uy + Math.sin(ang) * 26)
+            .lineTo(mx, my)
+            .lineTo(tx, ty)
+            .stroke({ width: 2.2 * ua, color: 0xffffff, alpha: ua * 0.85 });
+        }
+      }
+      for (const m of world.ultMeteors) {
+        const mt = 1 - clamp(m.life / m.maxLife, 0, 1);
+        const curY = lerp(m.startY, m.y, mt);
+        const fade = clamp(m.life / 0.2, 0, 1);
+        this.additiveVfxGfx
+          .moveTo(m.x, curY - 62)
+          .lineTo(m.x - 5, curY - 18)
+          .lineTo(m.x + 5, curY - 18)
+          .closePath()
+          .fill({ color: 0xffd36b, alpha: fade * 0.75 })
+          .moveTo(m.x, curY - 52)
+          .lineTo(m.x, curY)
+          .stroke({ width: 8, color: 0x3df5ff, alpha: fade * 0.82 })
+          .circle(m.x, curY, m.radius * 0.56)
+          .fill({ color: 0x3df5ff, alpha: fade * 0.8 })
+          .circle(m.x, curY, m.radius * 0.34)
+          .fill({ color: 0xffffff, alpha: fade * 0.95 })
+          .circle(m.x, m.y, m.radius * (0.4 + mt * 0.6))
+          .stroke({ width: 2.5, color: 0xffd36b, alpha: fade * 0.82 });
+      }
+    } else if (world.ultAnimTimer > 0) {
+      // Feiyin: 百鬼祓除 (Giant rotating Crimson-Gold/Indigo Yin-Yang Taijitu + Bagua + 8 Light Pillars)
       const ut = 1 - clamp(world.ultAnimTimer / 1.05, 0, 1);
       const ua = clamp(world.ultAnimTimer / 0.45, 0, 1);
       const ux = world.ultOriginX;
@@ -1037,7 +1156,6 @@ export class CombatRenderer {
       const radius = 155 + Math.sin(Math.min(1, ut * 2.2) * Math.PI * 0.5) * 95;
       const spin = ut * Math.PI * 1.4;
 
-      // Crisp normal-blend Taijitu Yin-Yang emblem (dark indigo vs crimson-gold halves, clear S-curve & opposing eyes)
       const yyR = 82;
       const cSpin = Math.cos(spin);
       const sSpin = Math.sin(spin);
@@ -1060,7 +1178,6 @@ export class CombatRenderer {
         .circle(ux, uy, yyR)
         .stroke({ width: 3.5, color: 0xffd36b, alpha: ua * 0.9 });
 
-      // Rotating outer Bagua octagon & gold/cyan boundary rings
       this.additiveVfxGfx
         .circle(ux, uy, radius)
         .stroke({ width: 4.5, color: 0xffd36b, alpha: ua * 0.85 })
@@ -1075,7 +1192,6 @@ export class CombatRenderer {
           .stroke({ width: 2.5, color: 0xffd36b, alpha: ua * 0.75 });
       }
 
-      // 8 skyward vertical light pillars rising from perimeter anchor rings (bounded inside arena, never clipping HUD)
       const pillarCount = 8;
       const pillarH = 115 + 32 * Math.sin(Math.min(1, ut * 2.5) * Math.PI * 0.5);
       for (let p = 0; p < pillarCount; p++) {
@@ -1095,7 +1211,6 @@ export class CombatRenderer {
           .stroke({ width: 4 * ua, color: 0xffffff, alpha: ua * 0.68 });
       }
 
-      // Expanding cyan-gold shockwave ring around Ultimate
       const shockR = radius * (0.45 + ut * 1.15);
       this.additiveVfxGfx
         .circle(ux, uy, shockR)
@@ -1103,6 +1218,20 @@ export class CombatRenderer {
         .circle(ux, uy, shockR * 0.94)
         .stroke({ width: 2.2 * ua, color: 0xffd36b, alpha: ua * 0.8 });
     }
+
+    // Friendly cyan-gold Aoko burn zones (clearly distinct from Boss crimson fire rings)
+    for (const fz of world.heroBurnZones) {
+      const fRatio = clamp(fz.life / fz.maxLife, 0, 1);
+      const pulse = 0.85 + 0.15 * Math.sin(world.elapsedSec * 12 + fz.x);
+      this.synergyFxGfx
+        .circle(fz.x, fz.y, fz.radius)
+        .fill({ color: 0x3df5ff, alpha: 0.14 * fRatio })
+        .stroke({ width: 3, color: 0x3df5ff, alpha: 0.8 * fRatio * pulse });
+      this.additiveVfxGfx
+        .circle(fz.x, fz.y, fz.radius * 0.76)
+        .stroke({ width: 2, color: 0xffd36b, alpha: 0.7 * fRatio * pulse });
+    }
+
     // Wind-Thunder Vortex pulse
     if (world.vortexPulseTimer > 0) {
       const vt = 1 - world.vortexPulseTimer / 0.55;
@@ -1113,26 +1242,30 @@ export class CombatRenderer {
         .circle(hx, hy + 18, vr * 0.65)
         .stroke({ width: 2.5, color: 0xc084fc, alpha: (1 - vt) * 0.65 });
     }
-    // Afterimage Volley clones (clear shrine-maiden silhouette with cyan spirit glow)
+    // Afterimage Volley clones (pooled sprites of active hero's idle_0 tinted cyan)
+    const cloneTex = this.textures[`${world.heroDef.spritePrefix}_idle_0`];
+    let cloneIdx = 0;
     for (const cl of world.afterimageClones) {
+      if (cloneIdx >= this.afterimageSprites.length || !cloneTex) break;
       const ca = clamp(cl.life / cl.maxLife, 0, 1);
-      const f = cl.facing;
+      const sp = this.afterimageSprites[cloneIdx++]!;
+      sp.visible = true;
+      sp.texture = cloneTex;
+      sp.anchor.set(cloneTex.defaultAnchor?.x ?? 0.5, cloneTex.defaultAnchor?.y ?? 0.96);
+      sp.position.set(cl.x, cl.y);
+      sp.scale.set(cl.facing * 0.54, 0.54);
+      sp.tint = world.heroDef.palette.accent;
+      sp.alpha = ca * 0.78;
       this.synergyFxGfx
-        .ellipse(cl.x, cl.y + 2, 20, 7)
-        .fill({ color: 0x3df5ff, alpha: ca * 0.45 })
+        .ellipse(cl.x, cl.y + 2, 22, 8)
+        .fill({ color: 0x3df5ff, alpha: ca * 0.42 })
         .circle(cl.x, cl.y - 44, 34)
-        .stroke({ width: 2.4, color: 0x3df5ff, alpha: ca * 0.85 })
-        // Hakama skirt
-        .poly([cl.x - 13, cl.y - 42, cl.x + 13, cl.y - 42, cl.x + 18, cl.y - 6, cl.x - 18, cl.y - 6])
-        .fill({ color: 0x3df5ff, alpha: ca * 0.65 })
-        // Torso
-        .roundRect(cl.x - 10, cl.y - 68, 20, 26, 5)
-        .fill({ color: 0xe0f2fe, alpha: ca * 0.8 })
-        // Head + ponytail
-        .circle(cl.x, cl.y - 82, 13)
-        .fill({ color: 0xbae6fd, alpha: ca * 0.85 })
-        .ellipse(cl.x - f * 15, cl.y - 76, 7, 14)
-        .fill({ color: 0x3df5ff, alpha: ca * 0.72 });
+        .stroke({ width: 2.4, color: 0x3df5ff, alpha: ca * 0.75 });
+    }
+    for (let i = cloneIdx; i < this.afterimageSprites.length; i++) {
+      const sp = this.afterimageSprites[i]!;
+      if (!sp.visible) break;
+      sp.visible = false;
     }
 
     // Perfect Dodge cyan-gold spacetime ripple + Feiyin burst halo
@@ -1498,6 +1631,7 @@ export class CombatRenderer {
     for (const s of this.pickupSprites) s.visible = false;
     for (const s of this.pickupShadows) s.visible = false;
     for (const s of this.pickupGlows) s.visible = false;
+    for (const s of this.afterimageSprites) s.visible = false;
     for (const s of this.eliteRingSprites) s.visible = false;
     for (const s of this.burstSprites) s.visible = false;
     for (const t of this.damageTexts) t.visible = false;

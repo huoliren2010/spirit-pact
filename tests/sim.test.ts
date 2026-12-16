@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AudioEngine, BGM_LOOP_STEPS, MAX_ACTIVE_VOICES, PENTATONIC_HZ } from '../src/audio/audioEngine.ts';
 import { ENEMIES, computeKnockbackImpulse } from '../src/data/enemies.ts';
-import { HEROES, HERO_MIKO } from '../src/data/heroes.ts';
+import { HEROES, HERO_KITSUNE, HERO_MIKO, HERO_RONIN } from '../src/data/heroes.ts';
 import { getPropAtCell, queryObstaclesAround } from '../src/data/obstacles.ts';
 import {
   computeStardustEarned,
@@ -382,7 +382,7 @@ describe('Perfect Dodge window & bullet time + Ultimate', () => {
     expect(world.perfectDodgeCount).toBe(1);
     expect(world.bulletTimeRemaining).toBeCloseTo(0.6, 4);
     expect(world.timeScale).toBeCloseTo(0.25, 4);
-    expect(world.ultCharge).toBe(40);
+    expect(world.ultCharge).toBe(52); // Feiyin trait: 40 * (1 + 0.30)
 
     // Charge ult to 100 and trigger Q
     world.ultCharge = 100;
@@ -1063,5 +1063,101 @@ describe('M10 Part 3: Tuned Drop Rates, Elite Chest 45s Cooldown & Boss Guarante
     }
     expect(world.pickups.activeCount).toBeGreaterThan(35);
     expect(world.pickups.activeCount).toBeLessThan(75);
+  });
+});
+
+describe('M11: 3-Hero Roster, Traits, Unique Ultimates & Save Persistence', () => {
+  it('assigns distinct starting weapons, stats, and sprite prefixes to all 3 heroes', () => {
+    const miko = createWorldSim(HERO_MIKO, { seed: 1 });
+    expect(miko.weapons).toEqual({ w_talisman: 1, w_blade: 0, w_kitsune_ring: 0 });
+    expect(miko.hero.maxHp).toBe(100);
+    expect(miko.heroDef.spritePrefix).toBe('hero_miko');
+
+    const ronin = createWorldSim(HERO_RONIN, { seed: 2 });
+    expect(ronin.weapons).toEqual({ w_talisman: 0, w_blade: 1, w_kitsune_ring: 0 });
+    expect(ronin.hero.maxHp).toBe(90);
+    expect(ronin.heroDef.moveSpeed).toBe(270);
+    expect(ronin.heroDef.dashCooldown).toBe(0.75);
+    expect(ronin.heroDef.spritePrefix).toBe('hero_ronin');
+
+    const kitsune = createWorldSim(HERO_KITSUNE, { seed: 3 });
+    expect(kitsune.weapons).toEqual({ w_talisman: 0, w_blade: 0, w_kitsune_ring: 1 });
+    expect(kitsune.hero.maxHp).toBe(95);
+    expect(kitsune.heroDef.spritePrefix).toBe('hero_kitsune');
+  });
+
+  it('triggers Yoruha dash-slash projectile, +15% crit bonus, and 12-beam invuln Ultimate', () => {
+    const world = createWorldSim(HERO_RONIN, { seed: 11 });
+    world.projectiles.reset();
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: true, ult: false }, FIXED_DT);
+    // Advance through 2-tick dash windup so 'dash' squash event fires
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    expect(world.projectiles.activeCount).toBeGreaterThanOrEqual(1);
+    const pid = world.projectiles.activeIds[0]!;
+    expect(world.projectiles.evoTag[pid]).toBe(3);
+
+    // Ultimate grants >=0.65s invuln, spawns 12 beams, and guaranteed crits
+    const eid = spawnEnemy(world, 'e_lantern', 120, 0, 1);
+    world.enemies.hp[eid] = 5000;
+    world.enemies.maxHp[eid] = 5000;
+    const beforeCrits = world.critCount;
+    world.ultCharge = 100;
+    expect(triggerUltimate(world)).toBe(true);
+    expect(world.hero.invulnRemaining).toBeGreaterThanOrEqual(0.64);
+    expect(world.ultSlashBeams.length).toBe(12);
+    expect(world.critCount).toBeGreaterThan(beforeCrits);
+  });
+
+  it('triggers Aoko +25% magnet range, +20% AoE, cyan Burn DoT & 14-meteor/3-burnZone Ultimate', () => {
+    const miko = createWorldSim(HERO_MIKO, { seed: 21 });
+    const aoko = createWorldSim(HERO_KITSUNE, { seed: 21 });
+
+    // Place XP gem at 102px (outside Miko's 88px base magnet, inside Aoko's 110px 1.25x magnet)
+    const gm = miko.gems.alloc();
+    miko.gems.x[gm] = 102;
+    miko.gems.y[gm] = -10;
+    miko.gems.value[gm] = 1;
+    const ga = aoko.gems.alloc();
+    aoko.gems.x[ga] = 102;
+    aoko.gems.y[ga] = -10;
+    aoko.gems.value[ga] = 1;
+    stepWorldSim(miko, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    stepWorldSim(aoko, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(miko.gems.magnetized[gm]).toBe(0);
+    expect(aoko.gems.magnetized[ga]).toBe(1);
+
+    // Aoko Ultimate spawns 14 meteors, 3 friendly burn zones, and applies burn to enemies
+    const eid = spawnEnemy(aoko, 'e_skeleton', 140, 0, 1);
+    aoko.enemies.hp[eid] = 5000;
+    aoko.enemies.maxHp[eid] = 5000;
+    aoko.ultCharge = 100;
+    expect(triggerUltimate(aoko)).toBe(true);
+    expect(aoko.ultMeteors.length).toBe(14);
+    expect(aoko.heroBurnZones.length).toBe(3);
+    expect(aoko.enemies.burnTimer[eid]).toBeGreaterThan(0);
+
+    // Step 0.55s -> burn DoT ticks and damages enemy
+    const hpAfterUlt = aoko.enemies.hp[eid]!;
+    for (let i = 0; i < 34; i++) {
+      stepWorldSim(aoko, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    }
+    expect(aoko.enemies.hp[eid]!).toBeLessThan(hpAfterUlt);
+  });
+
+  it('persists selectedHeroId safely in SaveData', () => {
+    const storeMap = new Map<string, string>();
+    const store: StorageLike = {
+      getItem: (k) => storeMap.get(k) ?? null,
+      setItem: (k, v) => storeMap.set(k, v),
+    };
+    const s0 = loadSave(store);
+    expect(s0.selectedHeroId).toBe('hero_miko');
+    persistSave({ ...s0, selectedHeroId: 'hero_kitsune' }, store);
+    expect(loadSave(store).selectedHeroId).toBe('hero_kitsune');
+
+    // Invalid hero id falls back safely to hero_miko
+    storeMap.set('spirit_pact_save_v1', JSON.stringify({ selectedHeroId: 'bad_id' }));
+    expect(loadSave(store).selectedHeroId).toBe('hero_miko');
   });
 });

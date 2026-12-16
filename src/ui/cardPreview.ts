@@ -1,7 +1,8 @@
-import heroStandUrl from '../../assets/atlas/hero-feiyin-stand.webp?url';
 import mainAtlasJson from '../../assets/atlas/main-atlas.json';
 import mainAtlasWebpUrl from '../../assets/atlas/main-atlas.webp?url';
+import { HEROES, type HeroId } from '../data/heroes.ts';
 import type { UpgradeOption } from '../sim/progression.ts';
+import { HERO_UI_ASSETS } from './heroAssets.ts';
 
 interface AtlasFrameRect {
   frame: { x: number; y: number; w: number; h: number };
@@ -11,7 +12,7 @@ interface AtlasFrameRect {
 const FRAMES = mainAtlasJson.frames as Record<string, AtlasFrameRect>;
 
 let atlasImg: HTMLImageElement | null = null;
-let heroStandImg: HTMLImageElement | null = null;
+const heroStandImages: Partial<Record<HeroId, HTMLImageElement>> = {};
 let tintScratchCanvas: HTMLCanvasElement | null = null;
 let tintScratchCtx: CanvasRenderingContext2D | null = null;
 
@@ -21,10 +22,13 @@ export function preloadCardPreviewAssets(): void {
     atlasImg = new Image();
     atlasImg.src = mainAtlasWebpUrl;
   }
-  if (!heroStandImg) {
-    heroStandImg = new Image();
-    heroStandImg.src = heroStandUrl;
-  }
+  (['hero_miko', 'hero_ronin', 'hero_kitsune'] as HeroId[]).forEach((hid) => {
+    if (!heroStandImages[hid]) {
+      const img = new Image();
+      img.src = HERO_UI_ASSETS[hid].standUrl;
+      heroStandImages[hid] = img;
+    }
+  });
 }
 
 function getTintScratch(w: number, h: number): CanvasRenderingContext2D | null {
@@ -93,27 +97,28 @@ function drawAtlasFrame(
   ctx.restore();
 }
 
-function drawFeiyinSprite(
+function drawHeroSprite(
   ctx: CanvasRenderingContext2D,
+  heroId: HeroId,
   x: number,
   y: number,
   scale: number,
   opts?: { alpha?: number; dashTilt?: number },
 ): void {
-  if (heroStandImg && heroStandImg.complete && heroStandImg.naturalWidth > 0) {
-    const w = heroStandImg.naturalWidth * scale;
-    const h = heroStandImg.naturalHeight * scale;
+  const standImg = heroStandImages[heroId];
+  if (standImg && standImg.complete && standImg.naturalWidth > 0) {
+    const w = standImg.naturalWidth * scale;
+    const h = standImg.naturalHeight * scale;
     ctx.save();
     ctx.translate(x, y);
     if (opts?.dashTilt) ctx.rotate(opts.dashTilt);
     if (opts?.alpha !== undefined) ctx.globalAlpha *= opts.alpha;
-    ctx.drawImage(heroStandImg, -w * 0.5, -h * 0.88, w, h);
+    ctx.drawImage(standImg, -w * 0.5, -h * 0.88, w, h);
     ctx.restore();
     return;
   }
-  drawAtlasFrame(ctx, 'hero_hakama', x, y - 16, scale * 1.4, opts);
-  drawAtlasFrame(ctx, 'hero_torso', x, y - 30, scale * 1.4, opts);
-  drawAtlasFrame(ctx, 'hero_head', x, y - 46, scale * 1.4, opts);
+  const prefix = HEROES[heroId]?.spritePrefix ?? 'hero_miko';
+  drawAtlasFrame(ctx, `${prefix}_idle_0`, x, y, scale * 0.62, opts);
 }
 
 function drawTargetYokai(
@@ -157,8 +162,9 @@ export function drawUpgradePreviewFrame(
   ctx: CanvasRenderingContext2D,
   opt: UpgradeOption,
   tSec: number,
-  w: number,
-  h: number,
+  w = 220,
+  h = 74,
+  heroId: HeroId = 'hero_miko',
 ): void {
   preloadCardPreviewAssets();
   const safeT = Number.isFinite(tSec) ? tSec : 0;
@@ -187,10 +193,13 @@ export function drawUpgradePreviewFrame(
 
   drawAtlasFrame(ctx, 'soft_shadow', hx, hy + 2, 0.58, { alpha: 0.7 });
 
+  const drawHero = (dx: number, dy: number, sc: number, opts?: { alpha?: number; dashTilt?: number }) =>
+    drawHeroSprite(ctx, heroId, dx, dy, sc, opts);
+
   if (id === 'w_talisman' || id === 'evo_talisman_rain' || id === 'evo_talisman_pierce') {
     const isRain = id === 'evo_talisman_rain';
     const isPierce = id === 'evo_talisman_pierce';
-    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    drawHero(hx, hy, 0.09);
 
     const hitP = (phase - 0.42) * 1.45;
     if (isPierce) {
@@ -222,20 +231,20 @@ export function drawUpgradePreviewFrame(
     }
   } else if (id === 'w_blade' || id === 'evo_blade_ring' || id === 'evo_blade_gale') {
     if (id === 'evo_blade_ring') {
-      drawFeiyinSprite(ctx, hx + 12, hy, 0.09);
+      drawHero(hx + 12, hy, 0.09);
       drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex - 6, ey, (phase - 0.35) * 1.35);
       for (let k = 0; k < 4; k++) {
         const ang = phase * Math.PI * 4 + (k * Math.PI) / 2;
         const bx = hx + 12 + Math.cos(ang) * 28;
         const by = hy - 22 + Math.sin(ang) * 18;
-        drawAtlasFrame(ctx, 'proj_blade', bx, by, 0.82, {
-          rotation: ang + Math.PI * 0.5,
+        drawAtlasFrame(ctx, 'proj_blade', bx, by, 0.78, {
           tint: '#3df5ff',
+          rotation: ang + Math.PI * 0.5,
         });
       }
     } else if (id === 'evo_blade_gale') {
       const dashX = hx + Math.sin(Math.min(1, phase * 1.4) * Math.PI * 0.5) * 46;
-      drawFeiyinSprite(ctx, dashX, hy, 0.09, { dashTilt: phase < 0.5 ? 0.24 : 0 });
+      drawHero(dashX, hy, 0.09, { dashTilt: phase < 0.5 ? 0.24 : 0 });
       drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.38) * 1.45);
       for (let t = 0; t < 3; t++) {
         if (phase > 0.12 + t * 0.08) {
@@ -247,7 +256,7 @@ export function drawUpgradePreviewFrame(
         }
       }
     } else {
-      drawFeiyinSprite(ctx, hx, hy, 0.092);
+      drawHero(hx, hy, 0.092);
       drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.42) * 1.45);
       const u = phase < 0.5 ? phase * 2 : (1 - phase) * 2;
       const bx = hx + 14 + u * (ex - hx - 12);
@@ -257,7 +266,7 @@ export function drawUpgradePreviewFrame(
   } else if (id === 'w_kitsune_ring' || id === 'evo_kitsune_nine' || id === 'evo_kitsune_thunder') {
     const isNine = id === 'evo_kitsune_nine';
     const isThunder = id === 'evo_kitsune_thunder';
-    drawFeiyinSprite(ctx, hx + 14, hy, 0.09);
+    drawHero(hx + 14, hy, 0.09);
     drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex - 18, ey, (phase - 0.38) * 1.4);
     if (isThunder) {
       drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex + 10, ey - 14, (phase - 0.45) * 1.4);
@@ -280,7 +289,7 @@ export function drawUpgradePreviewFrame(
     }
   } else if (id === 'p_spirit') {
     // 聚灵符: enlarged crimson-gold talisman hits enemy & pops big golden crit number 32!
-    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    drawHero(hx, hy, 0.092);
     drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.36) * 1.45);
     const p = Math.min(1, phase / 0.45);
     if (phase < 0.55) {
@@ -308,7 +317,7 @@ export function drawUpgradePreviewFrame(
     for (let s = 1; s <= 3; s++) {
       const gx = runX - s * 18;
       if (gx > 12) {
-        drawFeiyinSprite(ctx, gx, hy, 0.088, { alpha: 0.48 - s * 0.12, dashTilt: 0.16 });
+        drawHero(gx, hy, 0.088, { alpha: 0.48 - s * 0.12, dashTilt: 0.16 });
       }
       ctx.strokeStyle = `rgba(61, 245, 255, ${0.75 - s * 0.18})`;
       ctx.lineWidth = 2;
@@ -317,7 +326,7 @@ export function drawUpgradePreviewFrame(
       ctx.lineTo(Math.max(12, runX - s * 10), hy - 14 - s * 9);
       ctx.stroke();
     }
-    drawFeiyinSprite(ctx, runX, hy, 0.094, { dashTilt: 0.18 });
+    drawHero(runX, hy, 0.094, { dashTilt: 0.18 });
   } else if (id === 'p_magatama') {
     // 招财勾玉: wide pulsing magnet ring pulls 8 scattered XP gems from every direction
     const cx = w * 0.48;
@@ -328,7 +337,7 @@ export function drawUpgradePreviewFrame(
     ctx.beginPath();
     ctx.ellipse(cx, cy, ringR, ringR * 0.62, 0, 0, Math.PI * 2);
     ctx.stroke();
-    drawFeiyinSprite(ctx, cx, hy, 0.09);
+    drawHero(cx, hy, 0.09);
     for (let g = 0; g < 8; g++) {
       const ang = (g / 8) * Math.PI * 2 + phase * 1.4;
       const dist = (1 - ((phase + g * 0.1) % 1)) * 74 + 10;
@@ -337,8 +346,8 @@ export function drawUpgradePreviewFrame(
       drawAtlasFrame(ctx, 'xp_gem', gx, gy, 0.78);
     }
   } else if (id === 'p_bell') {
-    // 巫女银铃: chime shockwaves around Feiyin + rapid-fire stream of 6 staggered shots
-    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    // 巫女银铃: chime shockwaves around hero + rapid-fire stream of 6 staggered shots
+    drawHero(hx, hy, 0.092);
     drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex, ey, ((phase * 2) % 1) - 0.35);
     const waveR = Math.max(1, 12 + ((phase * 3) % 1) * 26);
     ctx.strokeStyle = `rgba(255, 211, 107, ${1 - ((phase * 3) % 1)})`;
@@ -354,7 +363,7 @@ export function drawUpgradePreviewFrame(
     }
   } else if (id === 'p_fan') {
     // 天狗折扇: single shot fans wide into 3 angled blades hitting top/mid/bottom yokai
-    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    drawHero(hx, hy, 0.092);
     drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex - 4, ey - 24, (phase - 0.42) * 1.4);
     drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex, ey, (phase - 0.42) * 1.4);
     const f = Math.min(1, phase / 0.52);
@@ -369,7 +378,7 @@ export function drawUpgradePreviewFrame(
       );
     }
   } else if (id === 'fallback_heal') {
-    drawFeiyinSprite(ctx, w * 0.45, hy, 0.092);
+    drawHero(w * 0.45, hy, 0.092);
     const bob = Math.sin(phase * Math.PI * 2) * 5;
     drawAtlasFrame(ctx, 'pickup_heal_pill', w * 0.45 + 32, hy - 26 + bob, 0.78);
     ctx.strokeStyle = 'rgba(118, 255, 143, 0.75)';
@@ -378,15 +387,15 @@ export function drawUpgradePreviewFrame(
     ctx.arc(w * 0.45, hy - 24, 16 + phase * 18, 0, Math.PI * 2);
     ctx.stroke();
   } else if (id === 'fallback_power') {
-    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    drawHero(hx, hy, 0.092);
     drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.35) * 1.5);
     const p = Math.min(1, phase / 0.45);
     drawAtlasFrame(ctx, 'proj_talisman', hx + 16 + p * (ex - hx - 16), hy - 22, 1.25, {
       tint: '#ff5d8f',
     });
   } else {
-    // fallback_stardust: golden koban coins showering into Feiyin
-    drawFeiyinSprite(ctx, hx + 16, hy, 0.092);
+    // fallback_stardust: golden koban coins showering into hero
+    drawHero(hx + 16, hy, 0.092);
     for (let c = 0; c < 5; c++) {
       const cp = (phase + c * 0.16) % 1;
       const cx = w - 26 - cp * (w - 86);

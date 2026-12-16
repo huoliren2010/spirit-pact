@@ -2,7 +2,7 @@ import './ui/styles.css';
 import { UPDATE_PRIORITY } from 'pixi.js';
 import { AudioEngine } from './audio/audioEngine.ts';
 import { ENEMIES } from './data/enemies.ts';
-import { HERO_MIKO } from './data/heroes.ts';
+import { HEROES, type HeroId } from './data/heroes.ts';
 import { I18N } from './data/i18n.ts';
 import {
   loadSave,
@@ -64,6 +64,7 @@ export interface DebugGameHandle {
   };
   resetPerfStats: () => void;
   getState: () => {
+    heroId: HeroId;
     screen: AppScreen;
     phase: GamePhase;
     x: number;
@@ -129,6 +130,7 @@ async function boot(): Promise<void> {
   const motionDemo = params.get('motion') === 'demo';
   const vfxDemo = params.get('vfx') === 'demo';
   const diffParam = params.get('difficulty');
+  const heroParam = params.get('hero');
   const zoomParam = Number.parseFloat(params.get('zoom') ?? '1');
   const zoomMultiplier = Number.isFinite(zoomParam) && zoomParam > 0 ? zoomParam : 1;
   const autostart =
@@ -143,6 +145,10 @@ async function boot(): Promise<void> {
   if (diffParam === 'shura' || diffParam === 'normal') {
     save = { ...save, difficulty: diffParam };
   }
+  const initialHeroId: HeroId =
+    heroParam === 'hero_ronin' || heroParam === 'hero_kitsune' || heroParam === 'hero_miko'
+      ? heroParam
+      : save.selectedHeroId;
   const initialScreen: AppScreen = autostart ? 'game' : 'title';
 
   const audio = new AudioEngine(save.muted);
@@ -151,7 +157,7 @@ async function boot(): Promise<void> {
     loadGameAssets(),
   ]);
   pixi.app.ticker.minFPS = 4;
-  const world = createWorldSim(HERO_MIKO, {
+  const world = createWorldSim(HEROES[initialHeroId], {
     stressCount,
     forceBoss,
     juiceDemo,
@@ -176,12 +182,22 @@ async function boot(): Promise<void> {
 
   const hud = new HudAndInputController(hudRoot, save, initialScreen, {
     onFirstGesture: () => audio.unlock(),
-    onStartRun: () => {
+    onSelectHero: (heroId) => {
+      save = { ...save, selectedHeroId: heroId };
+      persistSave(save);
+    },
+    onStartRun: (heroId) => {
       gameOverRecorded = false;
-      resetWorldSim(world, save.shopLevels, save.difficulty);
+      save = { ...save, selectedHeroId: heroId };
+      persistSave(save);
+      hud.setSave(save);
+      resetWorldSim(world, save.shopLevels, save.difficulty, undefined, HEROES[heroId]);
+      renderer.setHero(world.heroDef);
       renderer.resetEffects();
       renderer.camera.snap(world.hero.x, world.hero.y);
+      hud.setHero(heroId);
       hud.setScreen('game');
+      audio.setBossMode(world.boss.active);
       audio.startBgm();
     },
     onBuyShopItem: (id) => {
@@ -242,6 +258,7 @@ async function boot(): Promise<void> {
     },
   });
 
+  hud.setHero(initialHeroId);
   let stepSimTick: (fixedDt: number) => void = () => {};
 
   window.__SPIRIT_PACT__ = {
@@ -350,6 +367,7 @@ async function boot(): Promise<void> {
       };
     },
     getState: () => ({
+      heroId: world.heroDef.id,
       screen: hud.getScreen(),
       phase: world.phase,
       x: world.hero.x,
@@ -451,7 +469,7 @@ async function boot(): Promise<void> {
       }
       if (world.events.ultimate) {
         audio.playUltimate();
-        hud.showToast(I18N[save.language].ultToast, 1.5);
+        hud.showToast(save.language === 'en' ? world.heroDef.ultToastEn : world.heroDef.ultToastZh, 1.5);
       }
       if (world.events.revived) {
         audio.playLevelUp();

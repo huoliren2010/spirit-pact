@@ -142,6 +142,35 @@ export interface ChainLightningArc {
   life: number;
 }
 
+export interface HeroBurnZone {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickCd: number;
+  damage: number;
+}
+
+export interface UltSlashBeam {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  life: number;
+  maxLife: number;
+  width: number;
+}
+
+export interface UltMeteor {
+  x: number;
+  y: number;
+  startY: number;
+  life: number;
+  maxLife: number;
+  radius: number;
+}
+
 export interface WorldOptions {
   stressCount?: number;
   forceBoss?: boolean;
@@ -205,6 +234,9 @@ export interface WorldSimState {
   ultOriginX: number;
   ultOriginY: number;
   baguaBursts: BaguaBurst[];
+  heroBurnZones: HeroBurnZone[];
+  ultSlashBeams: UltSlashBeam[];
+  ultMeteors: UltMeteor[];
   chestStardustBonus: number;
   lastRunStardust: number;
   fallbackDamageBonus: number;
@@ -337,13 +369,16 @@ export function createWorldSim(
     ultOriginX: 0,
     ultOriginY: 0,
     baguaBursts: [],
+    heroBurnZones: [],
+    ultSlashBeams: [],
+    ultMeteors: [],
     chestStardustBonus: 0,
     lastRunStardust: 0,
     fallbackDamageBonus: 0,
     weapons: {
-      w_talisman: 1,
-      w_blade: 0,
-      w_kitsune_ring: 0,
+      w_talisman: heroDef.startingWeapon === 'w_talisman' ? 1 : 0,
+      w_blade: heroDef.startingWeapon === 'w_blade' ? 1 : 0,
+      w_kitsune_ring: heroDef.startingWeapon === 'w_kitsune_ring' ? 1 : 0,
     },
     passives: {
       p_spirit: 0,
@@ -362,9 +397,9 @@ export function createWorldSim(
     chainLightningArcs: [],
     language: 'zh',
     weaponCooldowns: {
-      w_talisman: 0.25,
-      w_blade: 0,
-      w_kitsune_ring: 0,
+      w_talisman: heroDef.startingWeapon === 'w_talisman' ? 0.25 : 0,
+      w_blade: heroDef.startingWeapon === 'w_blade' ? 0.25 : 0,
+      w_kitsune_ring: heroDef.startingWeapon === 'w_kitsune_ring' ? 0.25 : 0,
     },
     foxfireAngle: 0,
     pendingUpgradeChoices: [],
@@ -439,7 +474,11 @@ export function resetWorldSim(
   shopLevels?: ShopLevels,
   difficulty?: DifficultyMode,
   seed?: number,
+  heroDef?: HeroDefinition,
 ): void {
+  if (heroDef) {
+    world.heroDef = heroDef;
+  }
   if (shopLevels) {
     world.shopLevels = { ...shopLevels };
   }
@@ -479,7 +518,12 @@ export function resetWorldSim(
   world.chestStardustBonus = 0;
   world.lastRunStardust = 0;
   world.fallbackDamageBonus = 0;
-  world.weapons = { w_talisman: 1, w_blade: 0, w_kitsune_ring: 0 };
+  const startWeapon = world.heroDef.startingWeapon;
+  world.weapons = {
+    w_talisman: startWeapon === 'w_talisman' ? 1 : 0,
+    w_blade: startWeapon === 'w_blade' ? 1 : 0,
+    w_kitsune_ring: startWeapon === 'w_kitsune_ring' ? 1 : 0,
+  };
   world.passives = { p_spirit: 0, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 };
   world.evolutions = { w_talisman: null, w_blade: null, w_kitsune_ring: null };
   world.activeSynergies = [];
@@ -490,10 +534,17 @@ export function resetWorldSim(
   world.afterimageClones.length = 0;
   world.chainLightningArcs.length = 0;
   world.baguaBursts.length = 0;
+  world.heroBurnZones.length = 0;
+  world.ultSlashBeams.length = 0;
+  world.ultMeteors.length = 0;
   world.ultAnimTimer = 0;
   world.ultOriginX = 0;
   world.ultOriginY = 0;
-  world.weaponCooldowns = { w_talisman: 0.25, w_blade: 0, w_kitsune_ring: 0 };
+  world.weaponCooldowns = {
+    w_talisman: startWeapon === 'w_talisman' ? 0.25 : 0,
+    w_blade: startWeapon === 'w_blade' ? 0.25 : 0,
+    w_kitsune_ring: startWeapon === 'w_kitsune_ring' ? 0.25 : 0,
+  };
   world.foxfireAngle = 0;
   world.pendingUpgradeChoices = [];
   world.enemies.reset();
@@ -714,7 +765,8 @@ export function stepPickupCombo(world: WorldSimState, dt: number): void {
 export function triggerPerfectDodge(world: WorldSimState): void {
   world.bulletTimeRemaining = 0.6;
   world.timeScale = 0.25;
-  world.ultCharge = Math.min(100, world.ultCharge + 40);
+  const ultGain = Math.round(40 * (1 + world.heroDef.perfectDodgeUltBonus));
+  world.ultCharge = Math.min(100, world.ultCharge + ultGain);
   world.perfectDodgeCount += 1;
   world.perfectDodgeTriggeredThisDash = true;
   world.perfectDodgeOriginX = world.hero.x;
@@ -801,14 +853,14 @@ export function triggerUltimate(world: WorldSimState): boolean {
   world.events.ultimate = true;
   world.shakeIntensity = Math.max(world.shakeIntensity, 16);
   world.hitStopRemaining = Math.max(world.hitStopRemaining, 0.12);
-  world.ultAnimTimer = 1.05;
   world.ultOriginX = world.hero.x;
   world.ultOriginY = world.hero.y;
 
-  const dmg = Math.round(180 * getDamageMultiplier(world) * (1 + world.passives.p_spirit * 0.18));
+  const baseDmg = Math.round(180 * getDamageMultiplier(world) * (1 + world.passives.p_spirit * 0.18));
   const e = world.enemies;
   const hero = world.hero;
 
+  // Clear enemy projectiles first for all 3 heroes
   for (let i = world.projectiles.activeCount - 1; i >= 0; i--) {
     const pid = world.projectiles.activeIds[i]!;
     const kind = world.projectiles.kind[pid]!;
@@ -817,6 +869,114 @@ export function triggerUltimate(world: WorldSimState): boolean {
     }
   }
 
+  if (world.heroDef.id === 'hero_ronin') {
+    world.ultAnimTimer = 0.95;
+    hero.invulnRemaining = Math.max(hero.invulnRemaining, 0.65);
+    const dmg = Math.round(baseDmg * 1.25);
+    for (let i = e.activeCount - 1; i >= 0; i--) {
+      const eid = e.activeIds[i]!;
+      const dx = e.x[eid]! - hero.x;
+      const dy = e.y[eid]! - hero.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= 600) {
+        const kx = dist > 1 ? dx / dist : 1;
+        const ky = dist > 1 ? dy / dist : 0;
+        hitEnemy(world, eid, dmg, kx, ky, 290, 0x5efce8, false, 'hit', true);
+      }
+    }
+    if (world.boss.active) {
+      hitBoss(world, Math.round(baseDmg * 1.55), 0x5efce8, true);
+    }
+
+    world.ultSlashBeams.length = 0;
+    for (let k = 0; k < 12; k++) {
+      const ang = (k / 12) * Math.PI + (k % 2 === 0 ? 0.18 : -0.22);
+      const offX = ((k % 5) - 2) * 145 + (nextRand(world) - 0.5) * 90;
+      const offY = ((Math.floor(k / 3) % 4) - 1.5) * 110 + (nextRand(world) - 0.5) * 70;
+      const len = 340 + nextRand(world) * 180;
+      const cx = hero.x + offX;
+      const cy = hero.y + offY;
+      world.ultSlashBeams.push({
+        x1: cx - Math.cos(ang) * len,
+        y1: cy - Math.sin(ang) * len,
+        x2: cx + Math.cos(ang) * len,
+        y2: cy + Math.sin(ang) * len,
+        life: 0.75,
+        maxLife: 0.75,
+        width: 10 + (k % 3) * 4,
+      });
+    }
+    pushFx(world, 'lightning', hero.x, hero.y - 20, 2.1, false);
+    pushFx(world, 'lightning', hero.x + 110, hero.y - 40, 1.5, false);
+    pushFx(world, 'lightning', hero.x - 110, hero.y + 30, 1.5, true);
+    return true;
+  }
+
+  if (world.heroDef.id === 'hero_kitsune') {
+    world.ultAnimTimer = 1.1;
+    const dmg = Math.round(baseDmg * 0.95);
+    for (let i = e.activeCount - 1; i >= 0; i--) {
+      const eid = e.activeIds[i]!;
+      const dx = e.x[eid]! - hero.x;
+      const dy = e.y[eid]! - hero.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= 580) {
+        const kx = dist > 1 ? dx / dist : 1;
+        const ky = dist > 1 ? dy / dist : 0;
+        const killed = hitEnemy(world, eid, dmg, kx, ky, 220, 0x3df5ff, false, 'fire_burst', true, false);
+        if (!killed && e.active[eid] === 1) {
+          e.burnTimer[eid] = Math.max(e.burnTimer[eid]!, 4.0);
+          e.burnTickCd[eid] = Math.min(e.burnTickCd[eid]! > 0 ? e.burnTickCd[eid]! : 0.45, 0.45);
+        }
+      }
+    }
+    if (world.boss.active) {
+      hitBoss(world, Math.round(baseDmg * 1.3), 0x3df5ff, true);
+    }
+
+    world.ultMeteors.length = 0;
+    for (let m = 0; m < 14; m++) {
+      const ang = (m / 14) * Math.PI * 2 + nextRand(world) * 0.25;
+      const dist = 75 + nextRand(world) * 280;
+      const mx = hero.x + Math.cos(ang) * dist;
+      const my = hero.y + Math.sin(ang) * dist * 0.8;
+      const life = 0.55 + (m % 4) * 0.12;
+      world.ultMeteors.push({
+        x: mx,
+        y: my,
+        startY: my - (240 + nextRand(world) * 140),
+        life,
+        maxLife: life,
+        radius: 26 + (m % 3) * 6,
+      });
+    }
+
+    const zoneRadius = Math.round(105 * (1 + world.heroDef.aoeBonus));
+    const zoneDmg = Math.round(22 * getDamageMultiplier(world));
+    for (let z = 0; z < 3; z++) {
+      const zAng = (z / 3) * Math.PI * 2 + 0.3;
+      const zDist = 145;
+      world.heroBurnZones.push({
+        x: hero.x + Math.cos(zAng) * zDist,
+        y: hero.y + Math.sin(zAng) * zDist,
+        radius: zoneRadius,
+        life: 3.5,
+        maxLife: 3.5,
+        tickCd: 0.15,
+        damage: zoneDmg,
+      });
+    }
+    if (world.heroBurnZones.length > 6) {
+      world.heroBurnZones.splice(0, world.heroBurnZones.length - 6);
+    }
+
+    pushFx(world, 'fire_burst', hero.x, hero.y - 10, 2.3, false);
+    pushFx(world, 'lightning', hero.x + 85, hero.y - 25, 1.4, false);
+    return true;
+  }
+
+  // Default: hero_miko ("百鬼祓除")
+  world.ultAnimTimer = 1.05;
   for (let i = e.activeCount - 1; i >= 0; i--) {
     const eid = e.activeIds[i]!;
     const dx = e.x[eid]! - hero.x;
@@ -825,12 +985,12 @@ export function triggerUltimate(world: WorldSimState): boolean {
     if (dist <= 560) {
       const kx = dist > 1 ? dx / dist : 1;
       const ky = dist > 1 ? dy / dist : 0;
-      hitEnemy(world, eid, dmg, kx, ky, 260, 0xffd36b, false, 'hit', true);
+      hitEnemy(world, eid, baseDmg, kx, ky, 260, 0xffd36b, false, 'hit', true);
     }
   }
 
   if (world.boss.active) {
-    hitBoss(world, dmg * 1.4, 0xffd36b, true);
+    hitBoss(world, baseDmg * 1.4, 0xffd36b, true);
   }
 
   pushFx(world, 'fire_burst', hero.x, hero.y - 10, 2.2, false);
@@ -1105,7 +1265,8 @@ function hitBoss(
   forceCrit = false,
 ): void {
   if (!world.boss.active) return;
-  const isCrit = forceCrit || nextRand(world) < 0.14;
+  const critChance = 0.14 + world.heroDef.critBonus;
+  const isCrit = forceCrit || nextRand(world) < critChance;
   const finalDmg = isCrit ? Math.round(damage * 1.75) : Math.round(damage);
   if (isCrit) world.critCount += 1;
 
@@ -1146,13 +1307,15 @@ export function hitEnemy(
   triggerHitStop = true,
   fxKind: FxKind = 'hit',
   forceCrit = false,
+  allowBurn = true,
 ): boolean {
   const e = world.enemies;
   if (e.active[enemyId] === 0) return false;
 
   const def = ENEMY_LIST[e.kind[enemyId]!]!;
   const isElite = e.isElite[enemyId] === 1;
-  const isCrit = forceCrit || nextRand(world) < 0.14;
+  const critChance = 0.14 + world.heroDef.critBonus;
+  const isCrit = forceCrit || nextRand(world) < critChance;
   const finalDmg = isCrit ? Math.round(damage * 1.75) : Math.round(damage);
   if (isCrit) world.critCount += 1;
 
@@ -1163,6 +1326,17 @@ export function hitEnemy(
   e.squashTimer[enemyId] = 0.16;
   e.knockVx[enemyId] = e.knockVx[enemyId]! + knockDirX * knockImpulse;
   e.knockVy[enemyId] = e.knockVy[enemyId]! + knockDirY * knockImpulse;
+
+  if (
+    allowBurn &&
+    e.hp[enemyId]! > 0 &&
+    world.heroDef.burnChance > 0 &&
+    nextRand(world) < world.heroDef.burnChance
+  ) {
+    e.burnTimer[enemyId] = Math.max(e.burnTimer[enemyId]!, 3.0);
+    e.burnTickCd[enemyId] =
+      e.burnTickCd[enemyId]! > 0 ? Math.min(e.burnTickCd[enemyId]!, 0.5) : 0.5;
+  }
 
   spawnDamageNumber(world, e.x[enemyId]!, e.y[enemyId]!, finalDmg, numberColor, isCrit);
   world.events.hit = true;
@@ -1363,6 +1537,40 @@ export function stepWorldSim(world: WorldSimState, input: NormalizedInput, dt: n
     world.perfectDodgeWindowTimer = 0.22;
     world.perfectDodgeTriggeredThisDash = false;
     pushFx(world, 'dash', world.hero.x, world.hero.y - 10, 0.9, world.hero.facing < 0);
+  }
+
+  // Yoruha trait: spawn 1 piercing Inkshadow Crescent Slash when dash activates
+  if (
+    world.hero.squashEventId !== prevSquash &&
+    world.hero.lastSquashEvent === 'dash' &&
+    world.heroDef.dashSlash
+  ) {
+    const pid = world.projectiles.alloc();
+    if (pid !== -1) {
+      const p = world.projectiles;
+      const dx = world.hero.dashDirX;
+      const dy = world.hero.dashDirY;
+      p.kind[pid] = PROJ_BLADE;
+      p.level[pid] = 6;
+      p.x[pid] = world.hero.x;
+      p.y[pid] = world.hero.y - 14;
+      p.prevX[pid] = world.hero.x;
+      p.prevY[pid] = world.hero.y - 14;
+      p.vx[pid] = dx * 620;
+      p.vy[pid] = dy * 620;
+      p.speed[pid] = 620;
+      p.damage[pid] = Math.round(28 * getDamageMultiplier(world));
+      p.radius[pid] = 26;
+      p.life[pid] = 0.45;
+      p.maxLife[pid] = 0.45;
+      p.pierce[pid] = 8;
+      p.targetId[pid] = -1;
+      p.lastHitEnemy[pid] = -1;
+      p.spin[pid] = Math.atan2(dy, dx);
+      p.boomerangReturning[pid] = 0;
+      p.evoTag[pid] = 3;
+      world.events.fired = true;
+    }
   }
 
   if (world.perfectDodgeWindowTimer > 0) {
@@ -1639,8 +1847,10 @@ function stepWeapons(world: WorldSimState, dt: number): void {
 
     if (evoBlade === 'evo_blade_ring') {
       // Evolution A: 风刃环 — permanent orbiting wind blades around hero
+      const aoeMult = 1 + world.heroDef.aoeBonus;
       world.bladeRingAngle = (world.bladeRingAngle + 5.2 * dt) % (Math.PI * 2);
-      const orbitR = stats.speedOrRadius;
+      const orbitR = stats.speedOrRadius * aoeMult;
+      const hitR = 22 * aoeMult;
       const dmg = Math.round(stats.damage * dmgMult);
       for (let k = 0; k < stats.count; k++) {
         const ang = world.bladeRingAngle + (k / stats.count) * Math.PI * 2;
@@ -1649,7 +1859,7 @@ function stepWeapons(world: WorldSimState, dt: number): void {
         const hitCount = world.enemyHash.queryRadius(
           bx,
           by,
-          36,
+          Math.ceil(hitR + 14),
           (id) => e.x[id]!,
           (id) => e.y[id]!,
           QUERY_SCRATCH,
@@ -1659,7 +1869,7 @@ function stepWeapons(world: WorldSimState, dt: number): void {
           if (e.foxHitCd[eid]! > 0) continue;
           const dx = e.x[eid]! - bx;
           const dy = e.y[eid]! - by;
-          if (Math.hypot(dx, dy) <= 22 + e.radius[eid]!) {
+          if (Math.hypot(dx, dy) <= hitR + e.radius[eid]!) {
             e.foxHitCd[eid] = 0.25 * cdMult;
             const bdist = Math.max(1, Math.hypot(e.x[eid]! - hero.x, e.y[eid]! - hero.y));
             hitEnemy(
@@ -1771,8 +1981,9 @@ function stepWeapons(world: WorldSimState, dt: number): void {
     const angularSpeed = 3.2 + wLv * 0.35 + (evoFox ? 0.8 : 0);
     world.foxfireAngle = (world.foxfireAngle + angularSpeed * dt) % (Math.PI * 2);
 
-    const orbitRadius = stats.speedOrRadius;
-    const orbRadius = (evoFox === 'evo_kitsune_nine' ? 20 : 12 + (wLv - 1) * 1.5);
+    const aoeMult = 1 + world.heroDef.aoeBonus;
+    const orbitRadius = stats.speedOrRadius * aoeMult;
+    const orbRadius = (evoFox === 'evo_kitsune_nine' ? 20 : 12 + (wLv - 1) * 1.5) * aoeMult;
     const dmg = Math.round(stats.damage * dmgMult);
 
     for (let k = 0; k < stats.count; k++) {
@@ -2061,7 +2272,7 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
           const splashCount = world.enemyHash.queryRadius(
             p.x[id]!,
             p.y[id]!,
-            68,
+            68 * (1 + world.heroDef.aoeBonus),
             (sid) => e.x[sid]!,
             (sid) => e.y[sid]!,
             QUERY_SCRATCH,
@@ -2104,7 +2315,7 @@ function stepEnemies(world: WorldSimState, dt: number): void {
     OBSTACLE_SCRATCH.length = 0;
   }
 
-  for (let i = 0; i < e.activeCount; i++) {
+  for (let i = e.activeCount - 1; i >= 0; i--) {
     const id = e.activeIds[i]!;
     e.prevX[id] = e.x[id]!;
     e.prevY[id] = e.y[id]!;
@@ -2117,6 +2328,16 @@ function stepEnemies(world: WorldSimState, dt: number): void {
     }
     if (e.foxHitCd[id]! > 0) {
       e.foxHitCd[id] = Math.max(0, e.foxHitCd[id]! - dt);
+    }
+    if (e.burnTimer[id]! > 0) {
+      e.burnTimer[id] = Math.max(0, e.burnTimer[id]! - dt);
+      e.burnTickCd[id] = e.burnTickCd[id]! - dt;
+      if (e.burnTickCd[id]! <= 0) {
+        e.burnTickCd[id] = 0.5;
+        const burnDmg = Math.round((8 + world.level * 2) * getDamageMultiplier(world));
+        const killed = hitEnemy(world, id, burnDmg, 0, 0, 0, 0x3df5ff, false, 'fire_burst', false, false);
+        if (killed || e.active[id] === 0) continue;
+      }
     }
 
     const def = ENEMY_LIST[e.kind[id]!]!;
@@ -2536,7 +2757,8 @@ function stepGems(world: WorldSimState, dt: number): void {
     88 *
     (1 +
       world.passives.p_magatama * (PASSIVE_MAGATAMA_RADIUS_PCT / 100) +
-      world.shopLevels.pickup * 0.2);
+      world.shopLevels.pickup * 0.2) *
+    (1 + world.heroDef.pickupRangeBonus);
   const magnetSq = magnetRadius * magnetRadius;
   const pickupSq = 22 * 22;
 
@@ -2653,6 +2875,55 @@ function stepTransientVfx(world: WorldSimState, dt: number): void {
     const a = world.chainLightningArcs[i]!;
     a.life -= dt;
     if (a.life <= 0) world.chainLightningArcs.splice(i, 1);
+  }
+
+  for (let i = world.ultSlashBeams.length - 1; i >= 0; i--) {
+    const b = world.ultSlashBeams[i]!;
+    b.life -= dt;
+    if (b.life <= 0) world.ultSlashBeams.splice(i, 1);
+  }
+
+  for (let i = world.ultMeteors.length - 1; i >= 0; i--) {
+    const m = world.ultMeteors[i]!;
+    m.life -= dt;
+    if (m.life <= 0) world.ultMeteors.splice(i, 1);
+  }
+
+  const e = world.enemies;
+  for (let i = world.heroBurnZones.length - 1; i >= 0; i--) {
+    const fz = world.heroBurnZones[i]!;
+    fz.life -= dt;
+    fz.tickCd -= dt;
+    if (fz.life <= 0) {
+      world.heroBurnZones.splice(i, 1);
+      continue;
+    }
+    if (fz.tickCd <= 0) {
+      fz.tickCd = 0.35;
+      const hitCount = world.enemyHash.queryRadius(
+        fz.x,
+        fz.y,
+        fz.radius + 16,
+        (eid) => e.x[eid]!,
+        (eid) => e.y[eid]!,
+        QUERY_SCRATCH,
+      );
+      for (let h = 0; h < hitCount; h++) {
+        const eid = QUERY_SCRATCH[h]!;
+        if (e.active[eid] === 0) continue;
+        if (Math.hypot(e.x[eid]! - fz.x, e.y[eid]! - fz.y) <= fz.radius + e.radius[eid]!) {
+          const killed = hitEnemy(world, eid, fz.damage, 0, 0, 0, 0x3df5ff, false, 'fire_burst', false, false);
+          if (!killed && e.active[eid] === 1) {
+            e.burnTimer[eid] = Math.max(e.burnTimer[eid]!, 3.0);
+            e.burnTickCd[eid] =
+              e.burnTickCd[eid]! > 0 ? Math.min(e.burnTickCd[eid]!, 0.5) : 0.5;
+          }
+        }
+      }
+      if (world.boss.active && Math.hypot(world.boss.x - fz.x, world.boss.y - fz.y) <= fz.radius + BOSS_ONI.radius) {
+        hitBoss(world, fz.damage, 0x3df5ff);
+      }
+    }
   }
 }
 

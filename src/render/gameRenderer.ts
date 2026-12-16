@@ -1,4 +1,5 @@
 import { CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
+import type { HeroDefinition } from '../data/heroes.ts';
 import { lerp } from '../sim/math.ts';
 import type { WorldSimState } from '../sim/worldSim.ts';
 import { SmoothCamera } from './camera.ts';
@@ -115,6 +116,10 @@ export class GameRenderer {
     this.heroPuppet.resetVisualState(0, 0, 1);
   }
 
+  setHero(def: HeroDefinition): void {
+    this.heroPuppet.setHero(def);
+  }
+
   renderAmbientMenu(frameDt: number): void {
     this.ambientTime += frameDt;
     const camX = Math.sin(this.ambientTime * 0.14) * 260 + this.ambientTime * 22;
@@ -179,13 +184,13 @@ export class GameRenderer {
         .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.55 * btRatio });
     } else if (world.ultAnimTimer > 0) {
       const utRatio = Math.min(1, world.ultAnimTimer / 0.8);
-      this.vignetteSprite.tint = 0xff3d6e;
+      this.vignetteSprite.tint = world.heroDef.palette.primary;
       this.vignetteSprite.alpha = 0.92;
       this.perfectDodgeEdgeGfx
         .rect(8, 8, Math.max(20, width - 16), Math.max(20, height - 16))
-        .stroke({ width: 8, color: 0xffd36b, alpha: 0.42 * utRatio })
+        .stroke({ width: 8, color: world.heroDef.palette.accent, alpha: 0.42 * utRatio })
         .rect(18, 18, Math.max(16, width - 36), Math.max(16, height - 36))
-        .stroke({ width: 3, color: 0x3df5ff, alpha: 0.5 * utRatio });
+        .stroke({ width: 3, color: world.heroDef.palette.primary, alpha: 0.5 * utRatio });
     } else {
       this.vignetteSprite.tint = 0xffffff;
       this.vignetteSprite.alpha = 0.85;

@@ -1,5 +1,3 @@
-import heroPortraitUrl from '../../assets/atlas/hero-feiyin-portrait.webp?url';
-import heroStandUrl from '../../assets/atlas/hero-feiyin-stand.webp?url';
 import { HEROES, type HeroId } from '../data/heroes.ts';
 import { I18N, type Translations } from '../data/i18n.ts';
 import {
@@ -24,6 +22,7 @@ import { combineInputAxes, type NormalizedInput, type RawInputAxes } from '../si
 import type { UpgradeOption } from '../sim/progression.ts';
 import type { GamePhase, WorldSimState } from '../sim/worldSim.ts';
 import { drawUpgradePreviewFrame, preloadCardPreviewAssets } from './cardPreview.ts';
+import { HERO_UI_ASSETS } from './heroAssets.ts';
 
 export type AppScreen = 'title' | 'charselect' | 'shop' | 'game';
 
@@ -32,7 +31,8 @@ const JOYSTICK_DEADZONE = 5;
 
 export interface HudCallbacks {
   onFirstGesture?: () => void;
-  onStartRun: () => void;
+  onStartRun: (heroId: HeroId) => void;
+  onSelectHero?: (heroId: HeroId) => void;
   onBuyShopItem: (id: ShopUpgradeId) => void;
   onToggleMute: () => void;
   onToggleLanguage: () => void;
@@ -68,6 +68,8 @@ export class HudAndInputController {
   private readonly bossBarName: HTMLElement;
   private readonly bossBarPhase: HTMLElement;
   private readonly bossBarFill: HTMLElement;
+  private readonly hudAvatarEl: HTMLImageElement;
+  private readonly hudHeroNameEl: HTMLElement;
   private readonly levelPillEl: HTMLElement;
   private readonly diffPillEl: HTMLElement;
   private readonly invulnTag: HTMLElement;
@@ -131,6 +133,7 @@ export class HudAndInputController {
   private lastTelemetryAt = 0;
   private previewRafId: number | null = null;
   private previewCanvases: Array<{ canvas: HTMLCanvasElement; opt: UpgradeOption }> = [];
+  private activeHeroId: HeroId = 'hero_miko';
 
   constructor(
     root: HTMLElement,
@@ -140,6 +143,7 @@ export class HudAndInputController {
   ) {
     this.root = root;
     this.save = initialSave;
+    this.activeHeroId = initialSave.selectedHeroId;
     this.screen = initialScreen;
     this.callbacks = callbacks;
     this.isTouchPrimary =
@@ -181,7 +185,7 @@ export class HudAndInputController {
           <div class="hud-top">
             <div class="hud-badge">
               <div class="hud-badge-head">
-                <img src="${heroPortraitUrl}" alt="Feiyin" class="hud-avatar" />
+                <img src="${HERO_UI_ASSETS[initialSave.selectedHeroId].portraitUrl}" alt="Hero" class="hud-avatar" id="hud-avatar" />
                 <div class="hud-badge-info">
                   <div class="hud-title-row">
                     <span class="hud-hero-name" id="hud-hero-name">绯音</span>
@@ -338,6 +342,8 @@ export class HudAndInputController {
     this.bossBarName = this.requireEl('#boss-bar-name');
     this.bossBarPhase = this.requireEl('#boss-bar-phase');
     this.bossBarFill = this.requireEl('#boss-bar-fill');
+    this.hudAvatarEl = this.requireEl('#hud-avatar') as HTMLImageElement;
+    this.hudHeroNameEl = this.requireEl('#hud-hero-name');
     this.levelPillEl = this.requireEl('#hud-level');
     this.diffPillEl = this.requireEl('#hud-diff-pill');
     this.invulnTag = this.requireEl('#invuln-tag');
@@ -388,6 +394,15 @@ export class HudAndInputController {
     this.save = save;
     this.renderFrontEndScreens();
     this.applyTranslations();
+  }
+
+  setHero(heroId: HeroId): void {
+    this.activeHeroId = heroId;
+    const h = HEROES[heroId];
+    const ui = HERO_UI_ASSETS[heroId];
+    this.hudAvatarEl.src = ui.portraitUrl;
+    this.hudAvatarEl.alt = this.save.language === 'en' ? h.nameEn : h.name;
+    this.hudHeroNameEl.textContent = this.save.language === 'en' ? h.nameEn : h.name;
   }
 
   setScreen(next: AppScreen): void {
@@ -454,7 +469,7 @@ export class HudAndInputController {
           </div>
         </div>
         <div class="standee-wrap">
-          <img src="${heroStandUrl}" alt="Feiyin" class="hero-standee" />
+          <img src="${HERO_UI_ASSETS[this.save.selectedHeroId].standUrl}" alt="${lang === 'en' ? HEROES[this.save.selectedHeroId].nameEn : HEROES[this.save.selectedHeroId].name}" class="hero-standee" />
         </div>
       </div>
     `;
@@ -481,6 +496,18 @@ export class HudAndInputController {
     });
 
     const heroOrder: HeroId[] = ['hero_miko', 'hero_ronin', 'hero_kitsune'];
+    const heroBtnIdMap: Record<HeroId, string> = {
+      hero_miko: 'btn-select-hero-miko',
+      hero_ronin: 'btn-select-hero-ronin',
+      hero_kitsune: 'btn-select-hero-kitsune',
+    };
+    const selectedHid: HeroId = this.save.selectedHeroId;
+    const selHero = HEROES[selectedHid];
+    const selName = lang === 'en' ? selHero.nameEn : selHero.name;
+    const selTitle = lang === 'en' ? selHero.titleEn : selHero.title;
+    const selUltName = lang === 'en' ? selHero.ultNameEn : selHero.ultNameZh;
+    const selUltDesc = lang === 'en' ? selHero.ultDescEn : selHero.ultDescZh;
+
     this.screenCharSelect.innerHTML = `
       <div class="screen-card glass-panel charselect-panel">
         <div class="modal-header">
@@ -494,33 +521,51 @@ export class HudAndInputController {
                 const h = HEROES[hid];
                 const hName = lang === 'en' ? h.nameEn : h.name;
                 const hTitle = lang === 'en' ? h.titleEn : h.title;
-                const unlocked = hid === 'hero_miko';
+                const wDef = WEAPONS[h.startingWeapon];
+                const wName = lang === 'en' ? wDef.nameEn : wDef.name;
+                const traitName = lang === 'en' ? h.traitNameEn : h.traitNameZh;
+                const traitDesc = lang === 'en' ? h.traitDescEn : h.traitDescZh;
+                const ultName = lang === 'en' ? h.ultNameEn : h.ultNameZh;
+                const isSel = hid === selectedHid;
                 return `
-                  <div class="hero-select-card ${unlocked ? '' : 'locked'}">
+                  <div class="hero-select-card ${isSel ? 'selected' : ''}" data-hero-card="${hid}">
                     <div class="hero-card-top">
-                      ${
-                        unlocked
-                          ? `<img src="${heroPortraitUrl}" alt="${hName}" class="hero-select-avatar" />`
-                          : `<div class="hero-select-avatar locked-avatar">?</div>`
-                      }
+                      <img src="${HERO_UI_ASSETS[hid].portraitUrl}" alt="${hName}" class="hero-select-avatar" />
                       <div>
-                        <div class="upgrade-tag">${unlocked ? 'Lv.1' : t.locked}</div>
+                        <div class="upgrade-tag">${wName}</div>
                         <div class="upgrade-name">${hName}</div>
+                        <div class="hero-card-title">${hTitle}</div>
                       </div>
                     </div>
-                    <div class="upgrade-desc">${hTitle}</div>
-                    ${
-                      unlocked
-                        ? `<button type="button" class="btn-primary" id="btn-select-hero-miko" style="min-width:0;padding:8px 12px;font-size:13px;margin-top:auto;">${t.confirmStart}</button>`
-                        : `<button type="button" class="shop-buy-btn" disabled>${t.locked}</button>`
-                    }
+                    <div class="hero-stat-row">
+                      <span>HP ${h.maxHp}</span>
+                      <span>${lang === 'en' ? 'SPD' : '移速'} ${h.moveSpeed}</span>
+                      <span>${lang === 'en' ? 'DASH' : '冲刺'} ${h.dashCooldown.toFixed(2)}s</span>
+                    </div>
+                    <div class="hero-trait-box">
+                      <div class="hero-trait-name">✦ ${traitName}</div>
+                      <div class="upgrade-desc">${traitDesc}</div>
+                    </div>
+                    <div class="hero-ult-line">
+                      <strong>${lang === 'en' ? 'ULT' : '奥义'}:</strong> ${ultName}
+                    </div>
+                    <button
+                      type="button"
+                      class="btn-primary hero-deploy-btn"
+                      id="${heroBtnIdMap[hid]}"
+                      data-hero-start="${hid}"
+                    >${t.confirmStart}</button>
                   </div>
                 `;
               })
               .join('')}
           </div>
           <div class="charselect-standee-wrap">
-            <img src="${heroStandUrl}" alt="Feiyin" class="charselect-standee" />
+            <img src="${HERO_UI_ASSETS[selectedHid].standUrl}" alt="${selName}" class="charselect-standee" id="charselect-standee-img" />
+            <div class="charselect-showcase-meta">
+              <div class="upgrade-name" id="charselect-showcase-name">${selName} · ${selTitle}</div>
+              <div class="upgrade-desc" id="charselect-showcase-ult">${selUltName}: ${selUltDesc}</div>
+            </div>
           </div>
         </div>
         <div class="btn-row">
@@ -530,9 +575,41 @@ export class HudAndInputController {
       </div>
     `;
 
-    this.screenCharSelect.querySelector('#btn-select-hero-miko')?.addEventListener('click', () => {
-      this.unlockAudioOnce();
-      this.callbacks.onStartRun();
+    this.screenCharSelect.querySelectorAll<HTMLElement>('[data-hero-card]').forEach((card) => {
+      card.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement | null)?.closest('[data-hero-start]')) return;
+        const hid = card.dataset.heroCard as HeroId | undefined;
+        if (!hid) return;
+        this.save = { ...this.save, selectedHeroId: hid };
+        this.callbacks.onSelectHero?.(hid);
+        this.screenCharSelect
+          .querySelectorAll('[data-hero-card]')
+          .forEach((el) => el.classList.toggle('selected', (el as HTMLElement).dataset.heroCard === hid));
+        const h = HEROES[hid];
+        const standImg = this.screenCharSelect.querySelector<HTMLImageElement>('#charselect-standee-img');
+        const nameEl = this.screenCharSelect.querySelector('#charselect-showcase-name');
+        const ultEl = this.screenCharSelect.querySelector('#charselect-showcase-ult');
+        const hName = lang === 'en' ? h.nameEn : h.name;
+        const hTitle = lang === 'en' ? h.titleEn : h.title;
+        if (standImg) {
+          standImg.src = HERO_UI_ASSETS[hid].standUrl;
+          standImg.alt = hName;
+        }
+        if (nameEl) nameEl.textContent = `${hName} · ${hTitle}`;
+        if (ultEl) {
+          ultEl.textContent = `${lang === 'en' ? h.ultNameEn : h.ultNameZh}: ${lang === 'en' ? h.ultDescEn : h.ultDescZh}`;
+        }
+      });
+    });
+
+    this.screenCharSelect.querySelectorAll<HTMLButtonElement>('[data-hero-start]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const hid = btn.dataset.heroStart as HeroId | undefined;
+        if (!hid) return;
+        this.unlockAudioOnce();
+        this.callbacks.onStartRun(hid);
+      });
     });
     this.screenCharSelect.querySelector('#btn-char-diff')?.addEventListener('click', () => {
       this.callbacks.onToggleDifficulty();
@@ -592,8 +669,11 @@ export class HudAndInputController {
 
   private applyTranslations(): void {
     const t = this.t();
-    this.requireEl('#hud-hero-name').textContent =
-      this.save.language === 'en' ? HEROES.hero_miko.nameEn : HEROES.hero_miko.name;
+    const curHero = HEROES[this.activeHeroId];
+    this.hudHeroNameEl.textContent =
+      this.save.language === 'en' ? curHero.nameEn : curHero.name;
+    this.hudAvatarEl.src = HERO_UI_ASSETS[this.activeHeroId].portraitUrl;
+    this.hudAvatarEl.alt = this.hudHeroNameEl.textContent;
     this.invulnTag.textContent = t.invulnTag;
     this.requireEl('#dash-label').textContent = t.dash;
     this.requireEl('#ult-label').textContent = t.ult;
@@ -893,7 +973,7 @@ export class HudAndInputController {
       const canvas = btn.querySelector('canvas');
       if (canvas) {
         const ctx = canvas.getContext('2d');
-        if (ctx) drawUpgradePreviewFrame(ctx, opt, 0.4, 220, 74);
+        if (ctx) drawUpgradePreviewFrame(ctx, opt, 0.4, 220, 74, this.activeHeroId);
         this.previewCanvases.push({ canvas, opt });
       }
       btn.addEventListener('click', (e) => {
@@ -909,7 +989,7 @@ export class HudAndInputController {
       const tSec = (now - startMs) / 1000;
       for (const item of this.previewCanvases) {
         const ctx = item.canvas.getContext('2d');
-        if (ctx) drawUpgradePreviewFrame(ctx, item.opt, tSec, 220, 74);
+        if (ctx) drawUpgradePreviewFrame(ctx, item.opt, tSec, 220, 74, this.activeHeroId);
       }
       this.previewRafId = requestAnimationFrame(tickPreview);
     };
