@@ -1,0 +1,204 @@
+import { CanvasSource, ColorMatrixFilter, Container, Sprite, Texture } from 'pixi.js';
+import { lerp } from '../sim/math.ts';
+import type { WorldSimState } from '../sim/worldSim.ts';
+import { SmoothCamera } from './camera.ts';
+import { CombatRenderer } from './combatRenderer.ts';
+import { FxAtlasPlayer } from './fxAtlasPlayer.ts';
+import { HeroPuppet } from './heroPuppet.ts';
+import type { LoadedGameAssets } from './mainAtlas.ts';
+import { NightMarketFloor } from './nightMarketFloor.ts';
+import type { PixiContext, ViewportMetrics } from './pixiApp.ts';
+
+function computeCameraZoom(metrics: ViewportMetrics): number {
+  if (metrics.orientation === 'portrait') {
+    return 0.62;
+  }
+  if (metrics.height < 480) {
+    return 0.6;
+  }
+  return 0.86;
+}
+
+function bakeVignetteTexture(): Texture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D context unavailable for vignette');
+
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, size * 0.24, half, half, size * 0.68);
+  grad.addColorStop(0, 'rgba(5, 8, 20, 0)');
+  grad.addColorStop(0.6, 'rgba(5, 8, 20, 0.2)');
+  grad.addColorStop(1, 'rgba(5, 8, 20, 0.76)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  return new Texture({ source: new CanvasSource({ resource: canvas }) });
+}
+
+export class GameRenderer {
+  private readonly pixi: PixiContext;
+  private readonly floor: NightMarketFloor;
+  private readonly worldContainer = new Container();
+  private readonly ySortedActorLayer = new Container();
+  private readonly combat: CombatRenderer;
+  private readonly fxPlayer: FxAtlasPlayer;
+  private readonly heroPuppet: HeroPuppet;
+  private readonly vignetteTex: Texture;
+  private readonly vignetteSprite: Sprite;
+  private readonly bulletTimeFilter = new ColorMatrixFilter();
+  private bulletTimeFilterActive = false;
+  private ambientTime = 0;
+  readonly camera = new SmoothCamera(11);
+  zoom = 0.86;
+
+  constructor(pixi: PixiContext, world: WorldSimState, assets: LoadedGameAssets) {
+    this.pixi = pixi;
+    const { width, height } = pixi.metrics;
+    this.zoom = computeCameraZoom(pixi.metrics);
+
+    this.floor = new NightMarketFloor(width, height, assets.floorTexture, assets.textures);
+    this.pixi.app.stage.addChild(this.floor.floorLayer);
+
+    this.pixi.app.stage.addChild(this.worldContainer);
+    this.combat = new CombatRenderer(assets.textures);
+    this.fxPlayer = new FxAtlasPlayer(assets.animations, 48);
+
+    this.ySortedActorLayer.sortableChildren = true;
+
+    this.worldContainer.addChild(this.combat.shadowLayer);
+    this.worldContainer.addChild(this.combat.slamTelegraphGfx);
+    this.worldContainer.addChild(this.combat.gemLayer);
+    this.worldContainer.addChild(this.combat.enemyLayer);
+
+    this.heroPuppet = new HeroPuppet(world.heroDef, assets.textures, this.worldContainer);
+    this.ySortedActorLayer.addChild(this.heroPuppet.root);
+    this.ySortedActorLayer.addChild(this.combat.bossContainer);
+    this.ySortedActorLayer.addChild(this.combat.chestContainer);
+
+    this.worldContainer.addChild(this.ySortedActorLayer);
+    this.worldContainer.addChild(this.combat.projectileLayer);
+    this.worldContainer.addChild(this.fxPlayer.container);
+    this.worldContainer.addChild(this.combat.vfxLayer);
+
+    this.vignetteTex = bakeVignetteTexture();
+    this.vignetteSprite = new Sprite(this.vignetteTex);
+    this.vignetteSprite.width = width;
+    this.vignetteSprite.height = height;
+    this.pixi.app.stage.addChild(this.vignetteSprite);
+
+    this.camera.snap(world.hero.x, world.hero.y);
+    this.pixi.onResize((metrics) => this.handleResize(metrics));
+  }
+
+  private handleResize(metrics: ViewportMetrics): void {
+    this.zoom = computeCameraZoom(metrics);
+    this.floor.resize(metrics.width, metrics.height);
+    this.vignetteSprite.width = metrics.width;
+    this.vignetteSprite.height = metrics.height;
+  }
+
+  resetEffects(): void {
+    this.fxPlayer.clear();
+  }
+
+  renderAmbientMenu(frameDt: number): void {
+    this.ambientTime += frameDt;
+    const camX = Math.sin(this.ambientTime * 0.14) * 260 + this.ambientTime * 22;
+    const camY = Math.cos(this.ambientTime * 0.11) * 180 + this.ambientTime * 10;
+
+    const { width, height } = this.pixi.metrics;
+    const menuZoom = this.zoom * 0.88;
+    this.worldContainer.scale.set(menuZoom);
+    this.worldContainer.position.set(
+      width * 0.5 - camX * menuZoom,
+      height * 0.5 - camY * menuZoom,
+    );
+
+    this.heroPuppet.root.visible = false;
+    this.combat.bossContainer.visible = false;
+    this.combat.chestContainer.visible = false;
+    this.combat.slamTelegraphGfx.clear();
+
+    this.floor.update(
+      camX,
+      camY,
+      menuZoom,
+      this.ambientTime,
+      this.ySortedActorLayer,
+      camX,
+      camY,
+      false,
+    );
+  }
+
+  render(world: WorldSimState, alpha: number, frameDt: number): void {
+    this.heroPuppet.root.visible = true;
+    const heroX = lerp(world.hero.prevX, world.hero.x, alpha);
+    const heroY = lerp(world.hero.prevY, world.hero.y, alpha);
+
+    this.camera.update(heroX, heroY, frameDt);
+
+    const shake = world.shakeIntensity;
+    const shakeX = shake > 0.05 ? Math.sin(world.elapsedSec * 97) * shake : 0;
+    const shakeY = shake > 0.05 ? Math.cos(world.elapsedSec * 113) * shake : 0;
+    const camX = this.camera.x + shakeX;
+    const camY = this.camera.y + shakeY;
+
+    const { width, height } = this.pixi.metrics;
+    this.worldContainer.scale.set(this.zoom);
+    this.worldContainer.position.set(
+      width * 0.5 - camX * this.zoom,
+      height * 0.5 - camY * this.zoom,
+    );
+
+    if (world.bulletTimeRemaining > 0) {
+      const hue = 155 + Math.sin(world.bulletTimeRemaining * 18) * 35;
+      this.bulletTimeFilter.hue(hue, false);
+      if (!this.bulletTimeFilterActive) {
+        this.pixi.app.stage.filters = [this.bulletTimeFilter];
+        this.bulletTimeFilterActive = true;
+      }
+    } else if (this.bulletTimeFilterActive) {
+      this.pixi.app.stage.filters = null;
+      this.bulletTimeFilterActive = false;
+    }
+
+    if (world.pendingFx.length > 0) {
+      for (let i = 0; i < world.pendingFx.length; i++) {
+        this.fxPlayer.spawn(world.pendingFx[i]!);
+      }
+      world.pendingFx.length = 0;
+    }
+    const fxDt = world.phase === 'playing' ? frameDt * world.timeScale : 0;
+    this.fxPlayer.update(fxDt);
+
+    const viewHalfW = (width * 0.5) / this.zoom;
+    const viewHalfH = (height * 0.5) / this.zoom;
+
+    this.floor.update(
+      camX,
+      camY,
+      this.zoom,
+      world.elapsedSec,
+      this.ySortedActorLayer,
+      heroX,
+      heroY,
+      true,
+    );
+    this.combat.render(world, alpha, camX, camY, viewHalfW, viewHalfH);
+    this.heroPuppet.update(world.hero, alpha, frameDt);
+    this.heroPuppet.root.zIndex = heroY;
+  }
+
+  destroy(): void {
+    this.fxPlayer.destroy();
+    this.combat.destroy();
+    this.heroPuppet.destroy();
+    this.floor.destroy();
+    this.vignetteSprite.destroy();
+    this.vignetteTex.destroy(true);
+    this.worldContainer.destroy({ children: true });
+  }
+}

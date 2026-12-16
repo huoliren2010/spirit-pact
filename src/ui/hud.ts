@@ -1,0 +1,913 @@
+import heroPortraitUrl from '../../assets/atlas/hero-feiyin-portrait.webp?url';
+import heroStandUrl from '../../assets/atlas/hero-feiyin-stand.webp?url';
+import { HEROES, type HeroId } from '../data/heroes.ts';
+import { I18N, type Translations } from '../data/i18n.ts';
+import {
+  SHOP_ITEMS,
+  getShopItemCost,
+  type Language,
+  type SaveData,
+  type ShopUpgradeId,
+} from '../data/save.ts';
+import { PASSIVES, WEAPONS, type PassiveId, type WeaponId } from '../data/weapons.ts';
+import type { ViewportMetrics } from '../render/pixiApp.ts';
+import { isHeroInvulnerable } from '../sim/heroSim.ts';
+import { combineInputAxes, type NormalizedInput, type RawInputAxes } from '../sim/input.ts';
+import type { UpgradeOption } from '../sim/progression.ts';
+import type { GamePhase, WorldSimState } from '../sim/worldSim.ts';
+
+export type AppScreen = 'title' | 'charselect' | 'shop' | 'game';
+
+const JOYSTICK_MAX_RADIUS = 52;
+const JOYSTICK_DEADZONE = 5;
+
+export interface HudCallbacks {
+  onFirstGesture?: () => void;
+  onStartRun: () => void;
+  onBuyShopItem: (id: ShopUpgradeId) => void;
+  onToggleMute: () => void;
+  onToggleLanguage: () => void;
+  onTogglePause: () => void;
+  onSelectUpgrade: (index: number) => void;
+  onClaimChest: () => void;
+  onRestart: () => void;
+  onReturnTitle: () => void;
+}
+
+export class HudAndInputController {
+  private readonly root: HTMLElement;
+  private readonly callbacks: HudCallbacks;
+  private screen: AppScreen;
+  private save: SaveData;
+
+  private readonly screenTitle: HTMLElement;
+  private readonly screenCharSelect: HTMLElement;
+  private readonly screenShop: HTMLElement;
+  private readonly gameHud: HTMLElement;
+
+  private readonly xpFillEl: HTMLElement;
+  private readonly bossBarWrap: HTMLElement;
+  private readonly bossBarName: HTMLElement;
+  private readonly bossBarPhase: HTMLElement;
+  private readonly bossBarFill: HTMLElement;
+  private readonly levelPillEl: HTMLElement;
+  private readonly invulnTag: HTMLElement;
+  private readonly hpFillEl: HTMLElement;
+  private readonly hpTextEl: HTMLElement;
+  private readonly loadoutEl: HTMLElement;
+  private readonly timerEl: HTMLElement;
+  private readonly telemetryEl: HTMLElement;
+  private readonly toastEl: HTMLElement;
+  private readonly ultBtn: HTMLButtonElement;
+  private readonly ultSubEl: HTMLElement;
+  private readonly dashBtn: HTMLButtonElement;
+  private readonly dashSubEl: HTMLElement;
+  private readonly joyBase: HTMLElement;
+  private readonly joyKnob: HTMLElement;
+  private readonly muteHudBtn: HTMLButtonElement;
+  private readonly pauseBtn: HTMLButtonElement;
+
+  private readonly pauseModal: HTMLElement;
+  private readonly levelUpModal: HTMLElement;
+  private readonly upgradeGrid: HTMLElement;
+  private readonly chestModal: HTMLElement;
+  private readonly gameOverModal: HTMLElement;
+  private readonly finalTimeEl: HTMLElement;
+  private readonly finalKillsEl: HTMLElement;
+  private readonly finalLevelEl: HTMLElement;
+  private readonly finalStardustEl: HTMLElement;
+
+  private readonly keysDown = new Set<string>();
+  private dashQueued = false;
+  private ultQueued = false;
+  private joyPointerId: number | null = null;
+  private joyOriginX = 0;
+  private joyOriginY = 0;
+  private joyX = 0;
+  private joyY = 0;
+
+  private gestureUnlocked = false;
+  private lastPhase: GamePhase = 'playing';
+  private toastTimer = 0;
+
+  private cachedXpPct = '';
+  private cachedHpPct = '';
+  private cachedHpText = '';
+  private cachedLevel = -1;
+  private cachedInvuln = false;
+  private cachedTimer = '';
+  private cachedTelemetry = '';
+  private cachedLoadout = '';
+  private cachedDashCd = '';
+  private cachedUltText = '';
+  private cachedUltReady = false;
+  private cachedBossVisible = false;
+  private cachedBossPct = '';
+  private cachedBossPhase = 1;
+  private lastTelemetryAt = 0;
+
+  constructor(
+    root: HTMLElement,
+    initialSave: SaveData,
+    initialScreen: AppScreen,
+    callbacks: HudCallbacks,
+  ) {
+    this.root = root;
+    this.save = initialSave;
+    this.screen = initialScreen;
+    this.callbacks = callbacks;
+
+    this.root.innerHTML = `
+      <div class="screen-overlay" id="screen-title"></div>
+      <div class="screen-overlay hidden" id="screen-charselect"></div>
+      <div class="screen-overlay hidden" id="screen-shop"></div>
+
+      <div id="game-hud" class="hidden">
+        <div class="hud-top-area">
+          <div class="xp-bar-wrap">
+            <div class="xp-bar-fill" id="xp-bar-fill"></div>
+          </div>
+          <div class="boss-bar-wrap hidden" id="boss-bar-wrap">
+            <div class="boss-bar-head">
+              <span id="boss-bar-name">赤鬼</span>
+              <span id="boss-bar-phase">第一阶段</span>
+            </div>
+            <div class="boss-bar-track">
+              <div class="boss-bar-fill" id="boss-bar-fill"></div>
+            </div>
+          </div>
+          <div class="hud-top">
+            <div class="hud-badge">
+              <div class="hud-badge-head">
+                <img src="${heroPortraitUrl}" alt="Feiyin" class="hud-avatar" />
+                <div class="hud-badge-info">
+                  <div class="hud-title-row">
+                    <span class="hud-hero-name" id="hud-hero-name">绯音</span>
+                    <span class="hud-level-pill" id="hud-level">Lv.1</span>
+                    <span class="hud-invuln-tag" id="invuln-tag">无敌 0.25s</span>
+                  </div>
+                  <div class="hp-bar-track">
+                    <div class="hp-bar-fill" id="hp-bar-fill"></div>
+                    <div class="hp-bar-text" id="hp-bar-text">100 / 100</div>
+                  </div>
+                </div>
+              </div>
+              <div class="hud-loadout" id="hud-loadout"></div>
+            </div>
+
+            <div class="hud-right-col">
+              <div class="hud-stats-box">
+                <div class="hud-timer" id="hud-timer">00:00</div>
+                <div class="hud-telemetry" id="hud-telemetry">击杀 0 · 0</div>
+              </div>
+              <div class="hud-top-buttons">
+                <button type="button" class="hud-icon-btn" id="hud-mute-btn">🔊</button>
+                <button type="button" class="hud-icon-btn" id="hud-pause-btn">⏸</button>
+              </div>
+            </div>
+          </div>
+          <div class="hud-toast" id="hud-toast"></div>
+        </div>
+
+        <div class="hud-bottom">
+          <div class="hud-hint-mini">WASD · Space 冲刺 · Q 奥义 · Esc 暂停</div>
+          <div class="action-buttons-wrap">
+            <button type="button" class="ult-button" id="ult-btn" aria-label="Ultimate Q">
+              <span id="ult-label">奥义</span>
+              <span class="dash-sub" id="ult-sub">0%</span>
+            </button>
+            <button type="button" class="dash-button" id="dash-btn" aria-label="Dash Space">
+              <span id="dash-label">冲刺</span>
+              <span class="dash-sub" id="dash-sub">SPACE</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="joystick-base" id="joystick-base">
+        <div class="joystick-knob" id="joystick-knob"></div>
+      </div>
+
+      <div class="modal-backdrop" id="pause-modal" role="dialog" aria-modal="true">
+        <div class="modal-panel gameover-panel">
+          <div class="modal-header">
+            <h2 class="modal-title" id="pause-title">夜行暂停</h2>
+          </div>
+          <div class="title-actions">
+            <button type="button" class="btn-primary" id="btn-pause-resume">继续战斗</button>
+            <button type="button" class="btn-secondary" id="btn-pause-restart">重新开始</button>
+            <div class="btn-row">
+              <button type="button" class="btn-secondary" id="btn-pause-mute">静音切换</button>
+              <button type="button" class="btn-secondary" id="btn-pause-lang">语言</button>
+            </div>
+            <button type="button" class="btn-secondary" id="btn-pause-title">返回标题</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-backdrop" id="levelup-modal" role="dialog" aria-modal="true">
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h2 class="modal-title" id="levelup-title">灵契觉醒 · 升级三选一</h2>
+            <p class="modal-subtitle" id="levelup-sub">点击卡片或按 1 / 2 / 3 选择强化</p>
+          </div>
+          <div class="upgrade-grid" id="upgrade-grid"></div>
+        </div>
+      </div>
+
+      <div class="modal-backdrop" id="chest-modal" role="dialog" aria-modal="true">
+        <div class="modal-panel gameover-panel">
+          <div class="modal-header">
+            <h2 class="modal-title" id="chest-title">赤鬼宝箱</h2>
+            <p class="modal-subtitle" id="chest-sub">讨伐 Boss 获得神明赏赐！</p>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-label">+50 星尘 · +45 HP · 武器进阶</div>
+          </div>
+          <button type="button" class="btn-primary" id="btn-claim-chest">收下赏赐</button>
+        </div>
+      </div>
+
+      <div class="modal-backdrop" id="gameover-modal" role="dialog" aria-modal="true">
+        <div class="modal-panel gameover-panel">
+          <div class="modal-header">
+            <h2 class="modal-title" id="gameover-title" style="color: #ff3d6e;">夜行陨落</h2>
+            <p class="modal-subtitle" id="gameover-sub">百鬼夜行仍在继续，重整灵契再战！</p>
+          </div>
+          <div class="gameover-stats">
+            <div class="stat-cell">
+              <div class="stat-label" id="lbl-survived">存活时间</div>
+              <div class="stat-value" id="final-time">00:00</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label" id="lbl-kills">击杀妖魔</div>
+              <div class="stat-value" id="final-kills">0</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label" id="lbl-level">最终等级</div>
+              <div class="stat-value" id="final-level">Lv.1</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label" id="lbl-stardust">获得星尘</div>
+              <div class="stat-value" id="final-stardust" style="color: #ffd36b;">+0</div>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn-primary" id="restart-btn">一键重开</button>
+            <button type="button" class="btn-secondary" id="btn-gameover-title">返回标题</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.screenTitle = this.requireEl('#screen-title');
+    this.screenCharSelect = this.requireEl('#screen-charselect');
+    this.screenShop = this.requireEl('#screen-shop');
+    this.gameHud = this.requireEl('#game-hud');
+
+    this.xpFillEl = this.requireEl('#xp-bar-fill');
+    this.bossBarWrap = this.requireEl('#boss-bar-wrap');
+    this.bossBarName = this.requireEl('#boss-bar-name');
+    this.bossBarPhase = this.requireEl('#boss-bar-phase');
+    this.bossBarFill = this.requireEl('#boss-bar-fill');
+    this.levelPillEl = this.requireEl('#hud-level');
+    this.invulnTag = this.requireEl('#invuln-tag');
+    this.hpFillEl = this.requireEl('#hp-bar-fill');
+    this.hpTextEl = this.requireEl('#hp-bar-text');
+    this.loadoutEl = this.requireEl('#hud-loadout');
+    this.timerEl = this.requireEl('#hud-timer');
+    this.telemetryEl = this.requireEl('#hud-telemetry');
+    this.toastEl = this.requireEl('#hud-toast');
+    this.ultBtn = this.requireEl('#ult-btn') as HTMLButtonElement;
+    this.ultSubEl = this.requireEl('#ult-sub');
+    this.dashBtn = this.requireEl('#dash-btn') as HTMLButtonElement;
+    this.dashSubEl = this.requireEl('#dash-sub');
+    this.joyBase = this.requireEl('#joystick-base');
+    this.joyKnob = this.requireEl('#joystick-knob');
+    this.muteHudBtn = this.requireEl('#hud-mute-btn') as HTMLButtonElement;
+    this.pauseBtn = this.requireEl('#hud-pause-btn') as HTMLButtonElement;
+
+    this.pauseModal = this.requireEl('#pause-modal');
+    this.levelUpModal = this.requireEl('#levelup-modal');
+    this.upgradeGrid = this.requireEl('#upgrade-grid');
+    this.chestModal = this.requireEl('#chest-modal');
+    this.gameOverModal = this.requireEl('#gameover-modal');
+    this.finalTimeEl = this.requireEl('#final-time');
+    this.finalKillsEl = this.requireEl('#final-kills');
+    this.finalLevelEl = this.requireEl('#final-level');
+    this.finalStardustEl = this.requireEl('#final-stardust');
+
+    this.bindEvents();
+    this.renderFrontEndScreens();
+    this.applyScreenVisibility();
+    this.applyTranslations();
+  }
+
+  private t(): Translations {
+    return I18N[this.save.language];
+  }
+
+  private requireEl(selector: string): HTMLElement {
+    const el = this.root.querySelector<HTMLElement>(selector);
+    if (!el) throw new Error(`Missing HUD element: ${selector}`);
+    return el;
+  }
+
+  setSave(save: SaveData): void {
+    this.save = save;
+    this.renderFrontEndScreens();
+    this.applyTranslations();
+  }
+
+  setScreen(next: AppScreen): void {
+    this.screen = next;
+    if (next !== 'game') {
+      this.releaseJoystick();
+      this.keysDown.clear();
+      this.pauseModal.classList.remove('open');
+      this.levelUpModal.classList.remove('open');
+      this.chestModal.classList.remove('open');
+      this.gameOverModal.classList.remove('open');
+    }
+    this.renderFrontEndScreens();
+    this.applyScreenVisibility();
+  }
+
+  getScreen(): AppScreen {
+    return this.screen;
+  }
+
+  showToast(text: string, duration = 1.6): void {
+    this.toastEl.textContent = text;
+    this.toastEl.classList.add('visible');
+    this.toastTimer = duration;
+  }
+
+  private applyScreenVisibility(): void {
+    this.screenTitle.classList.toggle('hidden', this.screen !== 'title');
+    this.screenCharSelect.classList.toggle('hidden', this.screen !== 'charselect');
+    this.screenShop.classList.toggle('hidden', this.screen !== 'shop');
+    this.gameHud.classList.toggle('hidden', this.screen !== 'game');
+  }
+
+  private renderFrontEndScreens(): void {
+    const t = this.t();
+    const lang: Language = this.save.language;
+
+    this.screenTitle.innerHTML = `
+      <div class="title-showcase">
+        <div class="screen-card glass-panel title-panel">
+          <div class="title-hero-banner">
+            <h1 class="title-logo">${t.gameTitle}</h1>
+            <p class="title-sub">${t.gameSubtitle}</p>
+          </div>
+          <div class="title-meta-row">
+            <span class="meta-pill" id="title-stardust">${t.stardust}: ${this.save.stardust}</span>
+            <span class="meta-pill">${t.bestRecord}: ${this.formatTime(this.save.bestTimeSec)} · ${this.save.bestKills}</span>
+          </div>
+          <div class="title-actions">
+            <button type="button" class="btn-primary" id="btn-start-run">${t.startRun}</button>
+            <button type="button" class="btn-secondary" id="btn-open-shop">${t.shrineShop}</button>
+            <div class="btn-row">
+              <button type="button" class="btn-secondary" id="btn-title-lang">${t.language}</button>
+              <button type="button" class="btn-secondary" id="btn-title-mute">${this.save.muted ? t.soundOff : t.soundOn}</button>
+            </div>
+          </div>
+        </div>
+        <div class="standee-wrap">
+          <img src="${heroStandUrl}" alt="Feiyin" class="hero-standee" />
+        </div>
+      </div>
+    `;
+
+    this.screenTitle.querySelector('#btn-start-run')?.addEventListener('click', () => {
+      this.unlockAudioOnce();
+      this.setScreen('charselect');
+    });
+    this.screenTitle.querySelector('#btn-open-shop')?.addEventListener('click', () => {
+      this.unlockAudioOnce();
+      this.setScreen('shop');
+    });
+    this.screenTitle.querySelector('#btn-title-lang')?.addEventListener('click', () => {
+      this.callbacks.onToggleLanguage();
+    });
+    this.screenTitle.querySelector('#btn-title-mute')?.addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+    });
+
+    const heroOrder: HeroId[] = ['hero_miko', 'hero_ronin', 'hero_kitsune'];
+    this.screenCharSelect.innerHTML = `
+      <div class="screen-card glass-panel charselect-panel">
+        <div class="modal-header">
+          <h2 class="modal-title">${t.selectHeroTitle}</h2>
+          <p class="modal-subtitle">${t.selectHeroSub}</p>
+        </div>
+        <div class="charselect-body">
+          <div class="hero-grid">
+            ${heroOrder
+              .map((hid) => {
+                const h = HEROES[hid];
+                const unlocked = hid === 'hero_miko';
+                return `
+                  <div class="hero-select-card ${unlocked ? '' : 'locked'}">
+                    <div class="hero-card-top">
+                      ${
+                        unlocked
+                          ? `<img src="${heroPortraitUrl}" alt="${h.name}" class="hero-select-avatar" />`
+                          : `<div class="hero-select-avatar locked-avatar">?</div>`
+                      }
+                      <div>
+                        <div class="upgrade-tag">${unlocked ? 'Lv.1' : t.locked}</div>
+                        <div class="upgrade-name">${h.name}</div>
+                      </div>
+                    </div>
+                    <div class="upgrade-desc">${h.title}</div>
+                    ${
+                      unlocked
+                        ? `<button type="button" class="btn-primary" id="btn-select-hero-miko" style="min-width:0;padding:8px 12px;font-size:13px;margin-top:auto;">${t.confirmStart}</button>`
+                        : `<button type="button" class="shop-buy-btn" disabled>${t.locked}</button>`
+                    }
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+          <div class="charselect-standee-wrap">
+            <img src="${heroStandUrl}" alt="Feiyin" class="charselect-standee" />
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn-secondary" id="btn-char-back">${t.back}</button>
+        </div>
+      </div>
+    `;
+
+    this.screenCharSelect.querySelector('#btn-select-hero-miko')?.addEventListener('click', () => {
+      this.unlockAudioOnce();
+      this.callbacks.onStartRun();
+    });
+    this.screenCharSelect.querySelector('#btn-char-back')?.addEventListener('click', () => {
+      this.setScreen('title');
+    });
+
+    this.screenShop.innerHTML = `
+      <div class="screen-card">
+        <div class="modal-header">
+          <h2 class="modal-title">${t.shopTitle}</h2>
+          <p class="modal-subtitle">${t.shopSub} · <strong id="shop-stardust" style="color:#ffd36b;">${t.stardust}: ${this.save.stardust}</strong></p>
+        </div>
+        <div class="shop-grid">
+          ${SHOP_ITEMS.map((item) => {
+            const lv = this.save.shopLevels[item.id] ?? 0;
+            const maxed = lv >= item.maxLevel;
+            const cost = getShopItemCost(item.id, lv);
+            const canBuy = !maxed && this.save.stardust >= cost;
+            const name = lang === 'en' ? item.nameEn : item.nameZh;
+            const desc = lang === 'en' ? item.descEn : item.descZh;
+            return `
+              <div class="shop-card">
+                <div class="upgrade-tag">Lv.${lv}/${item.maxLevel}</div>
+                <div class="upgrade-name" style="font-size:14px;">${name}</div>
+                <div class="upgrade-desc" style="font-size:11px;">${desc}</div>
+                <button
+                  type="button"
+                  class="shop-buy-btn"
+                  data-shop-id="${item.id}"
+                  data-testid="shop-buy-${item.id}"
+                  ${canBuy ? '' : 'disabled'}
+                >
+                  ${maxed ? t.maxed : `${t.buy} (${cost})`}
+                </button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn-secondary" id="btn-shop-back">${t.back}</button>
+        </div>
+      </div>
+    `;
+
+    this.screenShop.querySelectorAll<HTMLButtonElement>('[data-shop-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.shopId as ShopUpgradeId | undefined;
+        if (id) this.callbacks.onBuyShopItem(id);
+      });
+    });
+    this.screenShop.querySelector('#btn-shop-back')?.addEventListener('click', () => {
+      this.setScreen('title');
+    });
+  }
+
+  private applyTranslations(): void {
+    const t = this.t();
+    this.invulnTag.textContent = t.invulnTag;
+    this.requireEl('#dash-label').textContent = t.dash;
+    this.requireEl('#ult-label').textContent = t.ult;
+    this.muteHudBtn.textContent = this.save.muted ? '🔇' : '🔊';
+
+    this.requireEl('#pause-title').textContent = t.pauseTitle;
+    this.requireEl('#btn-pause-resume').textContent = t.resume;
+    this.requireEl('#btn-pause-restart').textContent = t.restart;
+    this.requireEl('#btn-pause-mute').textContent = this.save.muted ? t.soundOff : t.soundOn;
+    this.requireEl('#btn-pause-lang').textContent = t.language;
+    this.requireEl('#btn-pause-title').textContent = t.returnTitle;
+
+    this.requireEl('#levelup-title').textContent = t.levelUpTitle;
+    this.requireEl('#levelup-sub').textContent = t.levelUpSub;
+    this.requireEl('#chest-title').textContent = t.chestTitle;
+    this.requireEl('#chest-sub').textContent = t.chestSub;
+    this.requireEl('#btn-claim-chest').textContent = t.claimChest;
+
+    this.requireEl('#gameover-title').textContent = t.gameOverTitle;
+    this.requireEl('#gameover-sub').textContent = t.gameOverSub;
+    this.requireEl('#lbl-survived').textContent = t.survivedTime;
+    this.requireEl('#lbl-kills').textContent = t.killsLabel;
+    this.requireEl('#lbl-level').textContent = t.levelLabel;
+    this.requireEl('#lbl-stardust').textContent = t.stardustEarned;
+    this.requireEl('#restart-btn').textContent = t.oneClickRestart;
+    this.requireEl('#btn-gameover-title').textContent = t.returnTitle;
+    this.bossBarName.textContent = t.bossName;
+  }
+
+  private unlockAudioOnce(): void {
+    if (!this.gestureUnlocked) {
+      this.gestureUnlocked = true;
+      this.callbacks.onFirstGesture?.();
+    }
+  }
+
+  private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    this.unlockAudioOnce();
+    if (this.screen !== 'game') return;
+
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat && (this.lastPhase === 'playing' || this.lastPhase === 'paused')) {
+        this.callbacks.onTogglePause();
+      }
+      return;
+    }
+
+    if (this.lastPhase === 'levelup') {
+      if (e.code === 'Digit1') this.callbacks.onSelectUpgrade(0);
+      if (e.code === 'Digit2') this.callbacks.onSelectUpgrade(1);
+      if (e.code === 'Digit3') this.callbacks.onSelectUpgrade(2);
+      return;
+    }
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!e.repeat) this.dashQueued = true;
+      return;
+    }
+    if (e.code === 'KeyQ') {
+      e.preventDefault();
+      if (!e.repeat) this.ultQueued = true;
+      return;
+    }
+    this.keysDown.add(e.code);
+  };
+
+  private readonly handleKeyUp = (e: KeyboardEvent): void => {
+    this.keysDown.delete(e.code);
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.keysDown.clear();
+    this.releaseJoystick();
+  };
+
+  private readonly handleDashPointerDown = (e: PointerEvent): void => {
+    e.stopPropagation();
+    e.preventDefault();
+    this.unlockAudioOnce();
+    this.dashQueued = true;
+    this.dashBtn.classList.add('pressed');
+  };
+
+  private readonly handleDashPointerUp = (): void => {
+    this.dashBtn.classList.remove('pressed');
+  };
+
+  private readonly handleUltPointerDown = (e: PointerEvent): void => {
+    e.stopPropagation();
+    e.preventDefault();
+    this.unlockAudioOnce();
+    this.ultQueued = true;
+  };
+
+  private readonly handleRootPointerDown = (e: PointerEvent): void => {
+    if (this.screen !== 'game' || this.lastPhase !== 'playing') return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (this.joyPointerId !== null) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        '#dash-btn, #ult-btn, #hud-mute-btn, #hud-pause-btn, .modal-backdrop, .screen-overlay',
+      )
+    ) {
+      return;
+    }
+
+    this.unlockAudioOnce();
+    this.joyPointerId = e.pointerId;
+    this.joyOriginX = e.clientX;
+    this.joyOriginY = e.clientY;
+    this.joyX = 0;
+    this.joyY = 0;
+
+    this.joyBase.style.left = `${this.joyOriginX}px`;
+    this.joyBase.style.top = `${this.joyOriginY}px`;
+    this.joyKnob.style.transform = 'translate3d(0px, 0px, 0)';
+    this.joyBase.classList.add('visible');
+  };
+
+  private readonly handleWindowPointerMove = (e: PointerEvent): void => {
+    if (this.joyPointerId !== e.pointerId) return;
+    const dx = e.clientX - this.joyOriginX;
+    const dy = e.clientY - this.joyOriginY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist <= JOYSTICK_DEADZONE) {
+      this.joyX = 0;
+      this.joyY = 0;
+      this.joyKnob.style.transform = 'translate3d(0px, 0px, 0)';
+      return;
+    }
+
+    const clampedDist = Math.min(dist, JOYSTICK_MAX_RADIUS);
+    const offsetX = (dx / dist) * clampedDist;
+    const offsetY = (dy / dist) * clampedDist;
+    this.joyX = offsetX / JOYSTICK_MAX_RADIUS;
+    this.joyY = offsetY / JOYSTICK_MAX_RADIUS;
+    this.joyKnob.style.transform = `translate3d(${offsetX.toFixed(1)}px, ${offsetY.toFixed(1)}px, 0)`;
+  };
+
+  private readonly handleWindowPointerUp = (e: PointerEvent): void => {
+    if (this.joyPointerId === e.pointerId) {
+      this.releaseJoystick();
+    }
+  };
+
+  private releaseJoystick(): void {
+    this.joyPointerId = null;
+    this.joyX = 0;
+    this.joyY = 0;
+    this.joyBase.classList.remove('visible');
+    this.joyKnob.style.transform = 'translate3d(0px, 0px, 0)';
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+
+    this.dashBtn.addEventListener('pointerdown', this.handleDashPointerDown);
+    window.addEventListener('pointerup', this.handleDashPointerUp);
+    window.addEventListener('pointercancel', this.handleDashPointerUp);
+    this.ultBtn.addEventListener('pointerdown', this.handleUltPointerDown);
+
+    this.root.addEventListener('pointerdown', this.handleRootPointerDown);
+    window.addEventListener('pointermove', this.handleWindowPointerMove);
+    window.addEventListener('pointerup', this.handleWindowPointerUp);
+    window.addEventListener('pointercancel', this.handleWindowPointerUp);
+
+    this.muteHudBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onToggleMute();
+    });
+    this.pauseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTogglePause();
+    });
+
+    this.requireEl('#btn-pause-resume').addEventListener('click', () => {
+      this.callbacks.onTogglePause();
+    });
+    this.requireEl('#btn-pause-restart').addEventListener('click', () => {
+      this.callbacks.onRestart();
+    });
+    this.requireEl('#btn-pause-mute').addEventListener('click', () => {
+      this.callbacks.onToggleMute();
+    });
+    this.requireEl('#btn-pause-lang').addEventListener('click', () => {
+      this.callbacks.onToggleLanguage();
+    });
+    this.requireEl('#btn-pause-title').addEventListener('click', () => {
+      this.callbacks.onReturnTitle();
+    });
+
+    this.requireEl('#btn-claim-chest').addEventListener('click', () => {
+      this.callbacks.onClaimChest();
+    });
+    this.requireEl('#restart-btn').addEventListener('click', () => {
+      this.callbacks.onRestart();
+    });
+    this.requireEl('#btn-gameover-title').addEventListener('click', () => {
+      this.callbacks.onReturnTitle();
+    });
+
+    this.pauseModal.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.levelUpModal.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.chestModal.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.gameOverModal.addEventListener('pointerdown', (e) => e.stopPropagation());
+  }
+
+  consumeInput(): NormalizedInput {
+    const raw: RawInputAxes = {
+      up: this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp'),
+      down: this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown'),
+      left: this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft'),
+      right: this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight'),
+      joyX: this.joyX,
+      joyY: this.joyY,
+      dashPressed: this.dashQueued,
+      ultPressed: this.ultQueued,
+    };
+    this.dashQueued = false;
+    this.ultQueued = false;
+    return combineInputAxes(raw);
+  }
+
+  private formatTime(sec: number): string {
+    const total = Math.max(0, Math.floor(sec));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  private renderUpgradeCards(choices: UpgradeOption[]): void {
+    this.upgradeGrid.innerHTML = '';
+    choices.forEach((opt, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'upgrade-card';
+      btn.id = `upgrade-card-${idx}`;
+      btn.setAttribute('data-testid', `upgrade-card-${idx}`);
+      btn.innerHTML = `
+        <span class="upgrade-tag">${opt.tag}</span>
+        <div class="upgrade-name">${opt.name}</div>
+        <div class="upgrade-desc">${opt.description}</div>
+      `;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onSelectUpgrade(idx);
+      });
+      this.upgradeGrid.appendChild(btn);
+    });
+  }
+
+  updateHud(world: WorldSimState, _metrics: ViewportMetrics, frameDt: number): void {
+    if (this.screen !== 'game') return;
+
+    if (this.toastTimer > 0) {
+      this.toastTimer = Math.max(0, this.toastTimer - frameDt);
+      if (this.toastTimer === 0) {
+        this.toastEl.classList.remove('visible');
+      }
+    }
+
+    const hero = world.hero;
+    const invuln = isHeroInvulnerable(hero);
+    if (invuln !== this.cachedInvuln) {
+      this.cachedInvuln = invuln;
+      this.invulnTag.classList.toggle('active', invuln);
+    }
+
+    const xpRatio = Math.max(0, Math.min(1, world.xp / Math.max(1, world.xpToNext)));
+    const xpPct = `${(xpRatio * 100).toFixed(1)}%`;
+    if (xpPct !== this.cachedXpPct) {
+      this.cachedXpPct = xpPct;
+      this.xpFillEl.style.width = xpPct;
+    }
+
+    if (world.level !== this.cachedLevel) {
+      this.cachedLevel = world.level;
+      this.levelPillEl.textContent = `Lv.${world.level}`;
+    }
+
+    const hpPct = `${Math.max(0, Math.min(100, (hero.hp / Math.max(1, hero.maxHp)) * 100)).toFixed(1)}%`;
+    if (hpPct !== this.cachedHpPct) {
+      this.cachedHpPct = hpPct;
+      this.hpFillEl.style.width = hpPct;
+    }
+    const hpText = `${Math.ceil(hero.hp)} / ${hero.maxHp}`;
+    if (hpText !== this.cachedHpText) {
+      this.cachedHpText = hpText;
+      this.hpTextEl.textContent = hpText;
+    }
+
+    if (world.boss.active !== this.cachedBossVisible) {
+      this.cachedBossVisible = world.boss.active;
+      this.bossBarWrap.classList.toggle('hidden', !world.boss.active);
+    }
+    if (world.boss.active) {
+      const bPct = `${Math.max(0, Math.min(100, (world.boss.hp / world.boss.maxHp) * 100)).toFixed(1)}%`;
+      if (bPct !== this.cachedBossPct) {
+        this.cachedBossPct = bPct;
+        this.bossBarFill.style.width = bPct;
+      }
+      if (world.boss.phase !== this.cachedBossPhase) {
+        this.cachedBossPhase = world.boss.phase;
+        this.bossBarPhase.textContent =
+          world.boss.phase === 2 ? this.t().bossPhase2 : this.t().bossPhase1;
+      }
+    }
+
+    const timeText = this.formatTime(world.elapsedSec);
+    if (timeText !== this.cachedTimer) {
+      this.cachedTimer = timeText;
+      this.timerEl.textContent = timeText;
+    }
+
+    const now = performance.now();
+    if (now - this.lastTelemetryAt > 125) {
+      this.lastTelemetryAt = now;
+      const t = this.t();
+      const tele = `${t.killsLabel} ${world.kills} · ${world.enemies.activeCount}<br>X:${Math.round(hero.x)} Y:${Math.round(hero.y)}`;
+      if (tele !== this.cachedTelemetry) {
+        this.cachedTelemetry = tele;
+        this.telemetryEl.innerHTML = tele;
+      }
+    }
+
+    const loadoutKey = `${world.weapons.w_talisman}-${world.weapons.w_blade}-${world.weapons.w_kitsune_ring}-${world.passives.p_spirit}-${world.passives.p_haste}-${world.passives.p_magatama}-${world.passives.p_bell}-${world.passives.p_fan}`;
+    if (loadoutKey !== this.cachedLoadout) {
+      this.cachedLoadout = loadoutKey;
+      const wIds: WeaponId[] = ['w_talisman', 'w_blade', 'w_kitsune_ring'];
+      const pIds: PassiveId[] = ['p_spirit', 'p_haste', 'p_magatama', 'p_bell', 'p_fan'];
+      const wHtml = wIds
+        .filter((wid) => world.weapons[wid] > 0)
+        .map(
+          (wid) =>
+            `<span class="loadout-chip">${WEAPONS[wid].name} Lv.${world.weapons[wid]}</span>`,
+        )
+        .join('');
+      const pHtml = pIds
+        .filter((pid) => world.passives[pid] > 0)
+        .map(
+          (pid) =>
+            `<span class="loadout-chip passive">${PASSIVES[pid].name} Lv.${world.passives[pid]}</span>`,
+        )
+        .join('');
+      this.loadoutEl.innerHTML = wHtml + pHtml;
+    }
+
+    const dashCd =
+      hero.dashCooldownRemaining > 0 ? `${hero.dashCooldownRemaining.toFixed(1)}s` : 'SPACE';
+    if (dashCd !== this.cachedDashCd) {
+      this.cachedDashCd = dashCd;
+      this.dashBtn.classList.toggle('on-cooldown', hero.dashCooldownRemaining > 0);
+      this.dashSubEl.textContent = dashCd;
+    }
+
+    const ultReady = world.ultCharge >= 100;
+    const ultText = ultReady ? 'Q!' : `${Math.floor(world.ultCharge)}%`;
+    if (ultReady !== this.cachedUltReady || ultText !== this.cachedUltText) {
+      this.cachedUltReady = ultReady;
+      this.cachedUltText = ultText;
+      this.ultBtn.classList.toggle('ready', ultReady);
+      this.ultSubEl.textContent = ultText;
+    }
+
+    if (world.phase !== this.lastPhase) {
+      this.lastPhase = world.phase;
+      if (world.phase !== 'playing') {
+        this.releaseJoystick();
+        this.keysDown.clear();
+      }
+      this.pauseModal.classList.toggle('open', world.phase === 'paused');
+      if (world.phase === 'levelup') {
+        this.renderUpgradeCards(world.pendingUpgradeChoices);
+        this.levelUpModal.classList.add('open');
+      } else {
+        this.levelUpModal.classList.remove('open');
+      }
+      this.chestModal.classList.toggle('open', world.phase === 'chest');
+      if (world.phase === 'gameover') {
+        this.finalTimeEl.textContent = timeText;
+        this.finalKillsEl.textContent = String(world.kills);
+        this.finalLevelEl.textContent = `Lv.${world.level}`;
+        this.finalStardustEl.textContent = `+${world.lastRunStardust}`;
+        this.gameOverModal.classList.add('open');
+      } else {
+        this.gameOverModal.classList.remove('open');
+      }
+    }
+  }
+
+  destroy(): void {
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    this.dashBtn.removeEventListener('pointerdown', this.handleDashPointerDown);
+    window.removeEventListener('pointerup', this.handleDashPointerUp);
+    window.removeEventListener('pointercancel', this.handleDashPointerUp);
+    this.ultBtn.removeEventListener('pointerdown', this.handleUltPointerDown);
+    this.root.removeEventListener('pointerdown', this.handleRootPointerDown);
+    window.removeEventListener('pointermove', this.handleWindowPointerMove);
+    window.removeEventListener('pointerup', this.handleWindowPointerUp);
+    window.removeEventListener('pointercancel', this.handleWindowPointerUp);
+  }
+}
