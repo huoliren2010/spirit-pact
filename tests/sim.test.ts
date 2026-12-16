@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { PENTATONIC_HZ } from '../src/audio/audioEngine.ts';
+import { AudioEngine, BGM_LOOP_STEPS, MAX_ACTIVE_VOICES, PENTATONIC_HZ } from '../src/audio/audioEngine.ts';
 import { ENEMIES, computeKnockbackImpulse } from '../src/data/enemies.ts';
 import { HERO_MIKO } from '../src/data/heroes.ts';
+import { getPropAtCell, queryObstaclesAround } from '../src/data/obstacles.ts';
 import {
+  computeStardustEarned,
   createDefaultSave,
+  getDifficultyConfig,
   getShopItemCost,
   loadSave,
   persistSave,
@@ -17,6 +20,11 @@ import {
   shouldSpawnElite,
 } from '../src/data/waves.ts';
 import {
+  PASSIVES,
+  PASSIVE_BELL_CD_PCT,
+  PASSIVE_HASTE_SPD_PCT,
+  PASSIVE_MAGATAMA_RADIUS_PCT,
+  PASSIVE_SPIRIT_DMG_PCT,
   canEvolveWeapon,
   computeWeaponStats,
   evaluateActiveSynergies,
@@ -298,7 +306,7 @@ describe('Wave curve, XP thresholds, and weapon damage scaling', () => {
     };
     const buffed = computeWeaponStats('w_talisman', 1, buffedPassives);
     expect(buffed.damage).toBe(Math.round(lv1.damage * 1.36));
-    expect(buffed.cooldown).toBeCloseTo(lv1.cooldown * 0.81, 5);
+    expect(buffed.cooldown).toBeCloseTo(lv1.cooldown * 0.8, 5);
     expect(buffed.count).toBe(lv1.count + 1);
   });
 });
@@ -444,11 +452,13 @@ describe('M7 Juice & Enemy Diversity', () => {
     expect(recordGemPickup(world)).toBe(0);
   });
 
-  it('introduces new enemies across wave phases and triggers horde windows at 2:30 & 7:00', () => {
-    expect(getWavePhaseAt(50).introduceKind).toBe('e_skeleton');
-    expect(getWavePhaseAt(115).introduceKind).toBe('e_noh_mask');
-    expect(getWavePhaseAt(185).introduceKind).toBe('e_tengu');
-    expect(getWavePhaseAt(250).introduceKind).toBe('e_faceless');
+  it('introduces new enemies across wave phases and triggers horde windows at 2:30, 7:00 & 8:00', () => {
+    expect(getWavePhaseAt(50).introduceKind).toBe('e_umbrella');
+    expect(getWavePhaseAt(115).introduceKind).toBe('e_kappa');
+    expect(getWavePhaseAt(175).introduceKind).toBe('e_noh_mask');
+    expect(getWavePhaseAt(220).introduceKind).toBe('e_tengu');
+    expect(getWavePhaseAt(250).introduceKind).toBe('e_skeleton');
+    expect(getWavePhaseAt(310).introduceKind).toBe('e_faceless');
 
     expect(isHordeWaveAt(149)).toBe(false);
     expect(isHordeWaveAt(150)).toBe(true);
@@ -458,12 +468,13 @@ describe('M7 Juice & Enemy Diversity', () => {
     expect(isHordeWaveAt(420)).toBe(true);
     expect(isHordeWaveAt(439)).toBe(true);
     expect(isHordeWaveAt(440)).toBe(false);
+    expect(isHordeWaveAt(495)).toBe(true);
   });
 
-  it('enforces elite spawn probability starting at 1:30 (90s)', () => {
+  it('enforces elite spawn probability starting at 1:00 (60s)', () => {
     expect(shouldSpawnElite(30, 0.01)).toBe(false);
-    expect(shouldSpawnElite(89.9, 0.0)).toBe(false);
-    expect(shouldSpawnElite(90, 0.02)).toBe(true);
+    expect(shouldSpawnElite(59.9, 0.0)).toBe(false);
+    expect(shouldSpawnElite(60, 0.02)).toBe(true);
     expect(shouldSpawnElite(120, 0.5)).toBe(false);
   });
 
@@ -770,5 +781,180 @@ describe('M8 Part 4: 10-Minute Milestones, Boss Intro/Phase2 Window & Victory', 
     }
     expect(world.victory).toBe(true);
     expect(world.phase).toBe('gameover');
+  });
+});
+
+describe('M9 Part 1: Audio 64-step/20-voice, Single-Source Passives, Gold Border & Maxed Fallback Cards', () => {
+  it('exposes 64-step BGM loop and >= 20 max concurrent voices', () => {
+    const audio = new AudioEngine(true);
+    expect(BGM_LOOP_STEPS).toBe(64);
+    expect(audio.getBgmLoopSteps()).toBe(64);
+    expect(MAX_ACTIVE_VOICES).toBe(20);
+    expect(audio.getMaxActiveVoices()).toBe(20);
+    audio.destroy();
+  });
+
+  it('maintains single source of truth between PASSIVES description numbers and computeWeaponStats', () => {
+    expect(PASSIVES.p_spirit.description).toContain(`+${PASSIVE_SPIRIT_DMG_PCT}%`);
+    expect(PASSIVES.p_bell.description).toContain(`${PASSIVE_BELL_CD_PCT}%`);
+    expect(PASSIVES.p_haste.description).toContain(`+${PASSIVE_HASTE_SPD_PCT}%`);
+    expect(PASSIVES.p_magatama.description).toContain(`+${PASSIVE_MAGATAMA_RADIUS_PCT}%`);
+
+    const p0: PassiveLevels = { p_spirit: 0, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 };
+    const p1: PassiveLevels = { p_spirit: 1, p_haste: 1, p_magatama: 1, p_bell: 1, p_fan: 0 };
+    const base = computeWeaponStats('w_blade', 1, p0);
+    const lv1 = computeWeaponStats('w_blade', 1, p1);
+    expect(lv1.damage).toBe(Math.round(base.damage * (1 + PASSIVE_SPIRIT_DMG_PCT / 100)));
+    expect(lv1.cooldown).toBeCloseTo(base.cooldown * (1 - PASSIVE_BELL_CD_PCT / 100), 5);
+  });
+
+  it('uses goldBorder only for immediate unlocks/evolutions and supplies 3 fallback cards when all maxed', () => {
+    const partial = pickThreeUpgrades(
+      { w_talisman: 1, w_blade: 0, w_kitsune_ring: 0 },
+      { p_spirit: 0, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 },
+      () => 0.1,
+      { w_talisman: null, w_blade: null, w_kitsune_ring: null },
+      0,
+      'zh',
+    );
+    for (const opt of partial) {
+      if (opt.linkBadge?.startsWith('还差：')) {
+        expect(opt.goldBorder).toBe(false);
+      }
+    }
+
+    const maxed = pickThreeUpgrades(
+      { w_talisman: 5, w_blade: 5, w_kitsune_ring: 5 },
+      { p_spirit: 5, p_haste: 5, p_magatama: 5, p_bell: 5, p_fan: 2 },
+      () => 0.5,
+      {
+        w_talisman: 'evo_talisman_rain',
+        w_blade: 'evo_blade_ring',
+        w_kitsune_ring: 'evo_kitsune_nine',
+      },
+      0,
+      'zh',
+    );
+    expect(maxed.length).toBe(3);
+    expect(maxed.map((c) => c.id)).toEqual(['fallback_heal', 'fallback_power', 'fallback_stardust']);
+
+    const world = createWorldSim(HERO_MIKO);
+    world.phase = 'levelup';
+    world.pendingUpgradeChoices = maxed;
+    const eid = spawnEnemy(world, 'e_lantern', 45, 0, 1);
+    expect(eid).toBeGreaterThanOrEqual(0);
+    const ok = selectUpgradeChoice(world, 1); // fallback_power
+    expect(ok).toBe(true);
+    expect(world.fallbackDamageBonus).toBe(1);
+    expect(world.hero.damageInvulnRemaining).toBeCloseTo(0.45, 4);
+    expect(Math.hypot(world.enemies.x[eid]! - world.hero.x, world.enemies.y[eid]! - world.hero.y)).toBeGreaterThanOrEqual(110);
+  });
+});
+
+describe('M9 Part 2: Melee/Boss Perfect Dodge & Prop Base Obstacles with Dash Phase-Through', () => {
+  it('triggers perfect dodge when dashing near a melee enemy or Boss slam ring edge', () => {
+    const world = createWorldSim(HERO_MIKO);
+    spawnEnemy(world, 'e_lantern', 30, 0, 1); // within hero.radius(12) + enemy.radius(14) + 28 = 54px
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: true, ult: false }, FIXED_DT);
+    expect(world.perfectDodgeCount).toBe(1);
+    expect(world.bulletTimeRemaining).toBeCloseTo(0.6, 3);
+
+    // Also test Boss slam ring edge trigger
+    const world2 = createWorldSim(HERO_MIKO);
+    world2.boss.active = true;
+    world2.boss.x = 240;
+    world2.boss.y = 0;
+    world2.boss.aiState = 'slam_windup';
+    world2.boss.slamX = 60;
+    world2.boss.slamY = 0;
+    world2.boss.slamRadius = 85;
+    stepWorldSim(world2, { moveX: 0, moveY: 1, magnitude: 1, dash: true, ult: false }, FIXED_DT);
+    expect(world2.perfectDodgeCount).toBe(1);
+  });
+
+  it('blocks hero walking into prop base obstacles but allows dashing right through them', () => {
+    const placement = getPropAtCell(0, -1); // starter Torii gate cell
+    expect(placement).not.toBeNull();
+    const obstacles: ReturnType<typeof Array<never>> = [];
+    const obs: Array<{ x: number; y: number; radius: number }> = [];
+    queryObstaclesAround(placement!.wx, placement!.wy, 120, obs as never);
+    expect(obs.length).toBeGreaterThanOrEqual(1);
+    const pillar = obs[0]!;
+
+    // Walking into pillar pushes hero back out to >= hero.radius + pillar.radius
+    const world = createWorldSim(HERO_MIKO);
+    world.hero.x = pillar.x + 2;
+    world.hero.y = pillar.y;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(Math.hypot(world.hero.x - pillar.x, world.hero.y - pillar.y)).toBeGreaterThanOrEqual(
+      world.hero.radius + pillar.radius - 0.1,
+    );
+
+    // Dashing through pillar does NOT snap/block hero out
+    world.hero.x = pillar.x;
+    world.hero.y = pillar.y;
+    world.hero.dashCooldownRemaining = 0;
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: true, ult: false }, FIXED_DT);
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    expect(world.hero.dashRemaining).toBeGreaterThan(0);
+    expect(Math.hypot(world.hero.x - pillar.x, world.hero.y - pillar.y)).toBeLessThan(
+      world.hero.radius + pillar.radius,
+    );
+    void obstacles;
+  });
+});
+
+describe('M9 Part 4: 10-Stage Escalation, Shura Difficulty & Boss Anti-Spawn-Camp', () => {
+  it('progresses monotonically across 2:00 -> 5:00 -> 9:30 with uncapped 10 stages', () => {
+    const p2m = getWavePhaseAt(120);
+    const p5m = getWavePhaseAt(300);
+    const p8m = getWavePhaseAt(480);
+    const p930 = getWavePhaseAt(570);
+
+    expect(p5m.hpScale).toBeGreaterThan(p2m.hpScale);
+    expect(p8m.hpScale).toBeGreaterThan(p5m.hpScale);
+    expect(p930.hpScale).toBeGreaterThan(p8m.hpScale);
+    expect(p930.hpScale).toBeCloseTo(6.0, 2);
+    expect(p930.speedScale).toBeCloseTo(1.28, 2);
+    expect(p930.spawnIntervalSec).toBeLessThan(p5m.spawnIntervalSec);
+  });
+
+  it('scales enemy HP, damage, boss HP, and stardust reward between Normal and Shura', () => {
+    const normalCfg = getDifficultyConfig('normal');
+    const shuraCfg = getDifficultyConfig('shura');
+    expect(shuraCfg.hpMult).toBeCloseTo(1.35, 2);
+    expect(shuraCfg.damageMult).toBeCloseTo(1.35, 2);
+    expect(shuraCfg.bossHp).toBeGreaterThan(normalCfg.bossHp);
+    expect(normalCfg.bossHp).toBe(3200);
+    expect(shuraCfg.bossHp).toBe(4300);
+
+    const wNorm = createWorldSim(HERO_MIKO, { difficulty: 'normal' });
+    const wShura = createWorldSim(HERO_MIKO, { difficulty: 'shura' });
+    const eNorm = spawnEnemy(wNorm, 'e_lantern', 180, 0, 1);
+    const eShura = spawnEnemy(wShura, 'e_lantern', 180, 0, 1);
+    expect(wShura.enemies.maxHp[eShura]!).toBeGreaterThan(wNorm.enemies.maxHp[eNorm]!);
+
+    const sdNorm = computeStardustEarned(100, 300, true, 'normal');
+    const sdShura = computeStardustEarned(100, 300, true, 'shura');
+    expect(sdShura).toBeGreaterThanOrEqual(Math.round(sdNorm * 1.45));
+  });
+
+  it('spawns Boss >= 340px away with intro protection & leaves 4s burning fire rings on slam', () => {
+    const world = createWorldSim(HERO_MIKO, { forceBoss: true });
+    const dist = Math.hypot(world.boss.x - world.hero.x, world.boss.y - world.hero.y);
+    expect(dist).toBeGreaterThanOrEqual(340);
+    expect(world.bossIntroTimer).toBe(1.5);
+    expect(world.hero.damageInvulnRemaining).toBeGreaterThanOrEqual(1.5);
+
+    // Advance past intro and trigger Boss slam impact -> creates a 4s burning fire ring
+    world.bossIntroTimer = 0;
+    world.boss.aiState = 'slam_windup';
+    world.boss.stateTimer = 0.01;
+    world.boss.slamX = 200;
+    world.boss.slamY = 0;
+    world.boss.slamRadius = 128;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.bossFireZones.length).toBe(1);
+    expect(world.bossFireZones[0]!.life).toBeCloseTo(4.0, 1);
   });
 });

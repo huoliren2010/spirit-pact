@@ -16,9 +16,11 @@ import {
   type WeaponLevels,
 } from '../data/weapons.ts';
 
+export type FallbackUpgradeId = 'fallback_heal' | 'fallback_power' | 'fallback_stardust';
+
 export interface UpgradeOption {
-  kind: 'weapon' | 'passive' | 'evolution';
-  id: WeaponId | PassiveId | EvolutionId;
+  kind: 'weapon' | 'passive' | 'evolution' | 'fallback';
+  id: WeaponId | PassiveId | EvolutionId | FallbackUpgradeId;
   weaponId?: WeaponId;
   nextLevel: number;
   maxLevel: number;
@@ -53,9 +55,11 @@ function resolveLinkMetadata(
     if (selfActive) return null; // already owns this piece
     const synName = lang === 'en' ? SYNERGIES[synId].nameEn : SYNERGIES[synId].name;
     if (partnerActive) {
+      // Gold highlight ONLY when choosing this card immediately unlocks the synergy
       return { goldBorder: true, linkBadge: `${unlockPrefix}${synName}` };
     }
-    return { goldBorder: true, linkBadge: `${needPrefix}${partnerName}` };
+    // Missing-partner hint stays understated without gold frame
+    return { goldBorder: false, linkBadge: `${needPrefix}${partnerName}` };
   };
 
   if (kind === 'passive' && id === 'p_spirit') {
@@ -177,7 +181,47 @@ export function pickThreeUpgrades(
   }
 
   if (evoOptions.length > 0) {
-    return [...evoOptions, ...pool].slice(0, 3);
+    const merged = [...evoOptions, ...pool];
+    if (merged.length >= 3) return merged.slice(0, 3);
+    return [...merged, ...buildFallbackOptions(lang)].slice(0, 3);
   }
-  return pool.slice(0, 3);
+  if (pool.length >= 3) {
+    return pool.slice(0, 3);
+  }
+  return [...pool, ...buildFallbackOptions(lang)].slice(0, 3);
+}
+
+function buildFallbackOptions(lang: Language): UpgradeOption[] {
+  return [
+    {
+      kind: 'fallback',
+      id: 'fallback_heal',
+      nextLevel: 1,
+      maxLevel: 1,
+      name: lang === 'en' ? 'Shrine Elixir' : '神龛灵泉',
+      tag: lang === 'en' ? 'SUPPLY' : '满级补给',
+      description: lang === 'en' ? 'Restore 30% max HP immediately.' : '立即恢复 30% 最大生命值',
+      goldBorder: false,
+    },
+    {
+      kind: 'fallback',
+      id: 'fallback_power',
+      nextLevel: 1,
+      maxLevel: 1,
+      name: lang === 'en' ? 'Overdrive Talisman' : '破界灵力',
+      tag: lang === 'en' ? 'OVERDRIVE' : '界限突破',
+      description: lang === 'en' ? 'All weapon damage +8% permanently for this run.' : '本局全武器伤害永久 +8%',
+      goldBorder: false,
+    },
+    {
+      kind: 'fallback',
+      id: 'fallback_stardust',
+      nextLevel: 1,
+      maxLevel: 1,
+      name: lang === 'en' ? 'Stardust Blessing' : '星尘赐福',
+      tag: lang === 'en' ? 'BONUS' : '星尘加护',
+      description: lang === 'en' ? 'Gain +30 Stardust immediately.' : '立即获得 +30 局内星尘',
+      goldBorder: false,
+    },
+  ];
 }

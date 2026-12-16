@@ -733,6 +733,9 @@ body {
 
 .modal-panel {
   width: min(720px, 100%);
+  max-height: 92dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: rgba(11, 15, 31, 0.96);
   border: 1.5px solid rgba(61, 245, 255, 0.5);
   border-radius: 16px;
@@ -768,7 +771,7 @@ body {
 
 .upgrade-card {
   appearance: none;
-  border: 1.5px solid rgba(255, 61, 110, 0.45);
+  border: 1.5px solid rgba(128, 178, 204, 0.45);
   border-radius: 12px;
   background: linear-gradient(160deg, rgba(25, 33, 64, 0.92), rgba(11, 15, 31, 0.96));
   color: var(--text-main);
@@ -807,6 +810,12 @@ body {
   font-weight: 800;
   color: #1c1002;
   background: linear-gradient(90deg, #ffd36b, #fef08a);
+}
+
+.upgrade-link-badge.muted {
+  color: #a5f3fc;
+  background: rgba(61, 245, 255, 0.12);
+  border: 1px solid rgba(61, 245, 255, 0.34);
 }
 
 .loadout-chip.synergy {
@@ -904,6 +913,78 @@ body {
   .hero-grid,
   .shop-grid {
     grid-template-columns: 1fr;
+  }
+  .modal-panel {
+    padding: 12px;
+    gap: 10px;
+  }
+  .upgrade-card {
+    padding: 9px 10px;
+    gap: 4px;
+  }
+  .upgrade-preview-canvas {
+    height: 62px;
+  }
+}
+
+@media (max-width: 480px) {
+  .timeline-wrap {
+    width: 92vw;
+    padding-bottom: 13px;
+  }
+  .tl-lbl {
+    font-size: 8px;
+  }
+  .hud-badge {
+    min-width: 175px;
+    padding: 6px 8px;
+  }
+  .hud-stats-box {
+    padding: 5px 8px;
+  }
+}
+
+.touch-drag-hint {
+  position: fixed;
+  left: 24%;
+  bottom: 24%;
+  transform: translate(-50%, 50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 18;
+  opacity: 0.85;
+  animation: touchHintPulse 1.8s ease-in-out infinite;
+}
+
+.touch-drag-ring {
+  width: 78px;
+  height: 78px;
+  border-radius: 999px;
+  border: 2px dashed rgba(61, 245, 255, 0.72);
+  background: radial-gradient(circle, rgba(61, 245, 255, 0.16), rgba(11, 15, 31, 0.18));
+}
+
+.touch-drag-hint span {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(11, 15, 31, 0.76);
+  border: 1px solid rgba(61, 245, 255, 0.4);
+  font-size: 11px;
+  font-weight: 700;
+  color: #bae6fd;
+  white-space: nowrap;
+}
+
+@keyframes touchHintPulse {
+  0%,
+  100% {
+    transform: translate(-50%, 50%) scale(0.96);
+  }
+  50% {
+    transform: translate(-50%, 50%) scale(1.04);
   }
 }
 
@@ -1016,4 +1097,49 @@ body {
   letter-spacing: 0.25em;
   color: #ff758f;
   font-weight: 700;
+}
+
+.perfect-dodge-banner {
+  position: fixed;
+  left: 50%;
+  top: 22%;
+  transform: translate(-50%, -50%);
+  z-index: 34;
+  pointer-events: none;
+  padding: 6px 28px;
+  font-family: "STKaiti", "KaiTi", "Hiragino Mincho ProN", "Songti SC", serif;
+  font-size: clamp(26px, 4.5vw, 40px);
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #e0f2fe;
+  text-shadow: 0 0 18px rgba(61, 245, 255, 0.95), 0 0 32px rgba(255, 211, 107, 0.75), 0 3px 8px #050814;
+  border-top: 2px solid rgba(61, 245, 255, 0.82);
+  border-bottom: 2px solid rgba(255, 211, 107, 0.82);
+  background: linear-gradient(90deg, transparent, rgba(8, 18, 38, 0.84) 22%, rgba(8, 18, 38, 0.84) 78%, transparent);
+}
+
+.perfect-dodge-banner.hidden {
+  display: none;
+}
+
+.hud-diff-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #3df5ff;
+  background: rgba(61, 245, 255, 0.14);
+  border: 1px solid rgba(61, 245, 255, 0.35);
+}
+
+.hud-diff-pill.shura {
+  color: #ffd36b;
+  background: rgba(255, 61, 110, 0.25);
+  border-color: rgba(255, 61, 110, 0.72);
+}
+
+.difficulty-toggle.shura {
+  border-color: rgba(255, 61, 110, 0.8);
+  color: #ffd36b;
+  background: rgba(255, 61, 110, 0.2);
 }

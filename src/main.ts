@@ -31,13 +31,13 @@ import {
   refreshActiveSynergies,
   resetWorldSim,
   selectUpgradeChoice,
+  spawnBossSafely,
   stepWorldSim,
   togglePause,
   triggerPerfectDodge,
   type GamePhase,
   type WorldSimState,
 } from './sim/worldSim.ts';
-import { spawnBossState } from './sim/bossSim.ts';
 import { HudAndInputController, type AppScreen } from './ui/hud.ts';
 
 export interface DebugGameHandle {
@@ -127,6 +127,8 @@ async function boot(): Promise<void> {
   const forceBoss = params.get('boss') === '1';
   const juiceDemo = params.get('juice') === 'demo';
   const motionDemo = params.get('motion') === 'demo';
+  const vfxDemo = params.get('vfx') === 'demo';
+  const diffParam = params.get('difficulty');
   const zoomParam = Number.parseFloat(params.get('zoom') ?? '1');
   const zoomMultiplier = Number.isFinite(zoomParam) && zoomParam > 0 ? zoomParam : 1;
   const autostart =
@@ -134,9 +136,13 @@ async function boot(): Promise<void> {
     stressCount > 0 ||
     forceBoss ||
     juiceDemo ||
-    motionDemo;
+    motionDemo ||
+    vfxDemo;
 
   let save = loadSave();
+  if (diffParam === 'shura' || diffParam === 'normal') {
+    save = { ...save, difficulty: diffParam };
+  }
   const initialScreen: AppScreen = autostart ? 'game' : 'title';
 
   const audio = new AudioEngine(save.muted);
@@ -150,6 +156,8 @@ async function boot(): Promise<void> {
     forceBoss,
     juiceDemo,
     motionDemo,
+    vfxDemo,
+    difficulty: save.difficulty,
     shopLevels: save.shopLevels,
   });
   world.language = save.language;
@@ -170,7 +178,7 @@ async function boot(): Promise<void> {
     onFirstGesture: () => audio.unlock(),
     onStartRun: () => {
       gameOverRecorded = false;
-      resetWorldSim(world, save.shopLevels);
+      resetWorldSim(world, save.shopLevels, save.difficulty);
       renderer.resetEffects();
       renderer.camera.snap(world.hero.x, world.hero.y);
       hud.setScreen('game');
@@ -202,6 +210,13 @@ async function boot(): Promise<void> {
       persistSave(save);
       hud.setSave(save);
     },
+    onToggleDifficulty: () => {
+      const next = save.difficulty === 'normal' ? 'shura' : 'normal';
+      save = { ...save, difficulty: next };
+      world.difficulty = next;
+      persistSave(save);
+      hud.setSave(save);
+    },
     onTogglePause: () => {
       togglePause(world);
     },
@@ -213,7 +228,7 @@ async function boot(): Promise<void> {
     },
     onRestart: () => {
       gameOverRecorded = false;
-      resetWorldSim(world, save.shopLevels);
+      resetWorldSim(world, save.shopLevels, save.difficulty);
       renderer.resetEffects();
       renderer.camera.snap(world.hero.x, world.hero.y);
       audio.setBossMode(world.boss.active);
@@ -278,8 +293,7 @@ async function boot(): Promise<void> {
       world.elapsedSec = Math.max(world.elapsedSec, 300);
       world.bulletTimeRemaining = 0;
       world.timeScale = 1;
-      spawnBossState(world.boss, world.hero.x, world.hero.y, 0.35);
-      world.bossIntroTimer = 1.5;
+      spawnBossSafely(world, 0.35);
       world.shakeIntensity = 8;
       audio.playBossAlert();
       renderer.render(world, 1, 1 / 60, save.shakeScale);

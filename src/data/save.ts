@@ -1,6 +1,42 @@
 export type ShopUpgradeId = 'hp' | 'damage' | 'speed' | 'pickup' | 'cooldown' | 'revive';
 export type Language = 'zh' | 'en';
 export type ShakeScale = 0 | 0.5 | 1;
+export type DifficultyMode = 'normal' | 'shura';
+
+export interface DifficultyConfig {
+  id: DifficultyMode;
+  hpMult: number;
+  damageMult: number;
+  speedMult: number;
+  projectileBonus: number;
+  stardustMult: number;
+  bossHp: number;
+}
+
+export const DIFFICULTY_CONFIGS: Record<DifficultyMode, DifficultyConfig> = {
+  normal: {
+    id: 'normal',
+    hpMult: 1.0,
+    damageMult: 1.0,
+    speedMult: 1.0,
+    projectileBonus: 0,
+    stardustMult: 1.0,
+    bossHp: 3200,
+  },
+  shura: {
+    id: 'shura',
+    hpMult: 1.35,
+    damageMult: 1.35,
+    speedMult: 1.15,
+    projectileBonus: 1,
+    stardustMult: 1.5,
+    bossHp: 4300,
+  },
+};
+
+export function getDifficultyConfig(mode: DifficultyMode): DifficultyConfig {
+  return DIFFICULTY_CONFIGS[mode] ?? DIFFICULTY_CONFIGS.normal;
+}
 
 export type ShopLevels = Record<ShopUpgradeId, number>;
 
@@ -12,6 +48,7 @@ export interface SaveData {
   language: Language;
   muted: boolean;
   shakeScale: ShakeScale;
+  difficulty: DifficultyMode;
   shopLevels: ShopLevels;
 }
 
@@ -109,6 +146,7 @@ export function createDefaultSave(): SaveData {
     language: 'zh',
     muted: false,
     shakeScale: 1,
+    difficulty: 'normal',
     shopLevels: {
       hp: 0,
       damage: 0,
@@ -150,6 +188,7 @@ export function loadSave(storage?: StorageLike | null): SaveData {
         parsed.shakeScale === 0 || parsed.shakeScale === 0.5 || parsed.shakeScale === 1
           ? parsed.shakeScale
           : 1,
+      difficulty: parsed.difficulty === 'shura' ? 'shura' : 'normal',
       shopLevels: {
         hp: clampLevel(parsed.shopLevels?.hp, 5),
         damage: clampLevel(parsed.shopLevels?.damage, 5),
@@ -218,9 +257,11 @@ export function computeStardustEarned(
   kills: number,
   elapsedSec: number,
   bossDefeated: boolean,
+  difficulty: DifficultyMode = 'normal',
 ): number {
-  return Math.max(
+  const base = Math.max(
     5,
     Math.floor(kills * 0.5 + elapsedSec * 0.25) + (bossDefeated ? 40 : 0),
   );
+  return Math.round(base * getDifficultyConfig(difficulty).stardustMult);
 }

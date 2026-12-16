@@ -1,3 +1,4 @@
+import { queryObstaclesAround, type ObstacleCircle } from '../data/obstacles.ts';
 import { BOSS_ONI, BOSS_SPAWN_SEC } from '../data/boss.ts';
 import {
   ENEMIES,
@@ -16,7 +17,14 @@ import {
   type BreakableKind,
   type PickupKind,
 } from '../data/pickups.ts';
-import { computeStardustEarned, createDefaultSave, type Language, type ShopLevels } from '../data/save.ts';
+import {
+  computeStardustEarned,
+  createDefaultSave,
+  getDifficultyConfig,
+  type DifficultyMode,
+  type Language,
+  type ShopLevels,
+} from '../data/save.ts';
 import {
   VICTORY_TIME_SEC,
   WISP_KING_TIME_SEC,
@@ -26,6 +34,8 @@ import {
   shouldSpawnElite,
 } from '../data/waves.ts';
 import {
+  PASSIVE_HASTE_SPD_PCT,
+  PASSIVE_MAGATAMA_RADIUS_PCT,
   computeWeaponStats,
   evaluateActiveSynergies,
   type EvolutionId,
@@ -60,6 +70,7 @@ import {
   PickupPool,
   ProjectilePool,
   ShardParticlePool,
+  TRAIL_NODES,
   type FxKind,
   type FxSpawnEvent,
 } from './pools.ts';
@@ -70,6 +81,23 @@ export type GamePhase = 'playing' | 'paused' | 'levelup' | 'chest' | 'gameover';
 
 export const PICKUP_COMBO_WINDOW_SEC = 0.6;
 export const PICKUP_COMBO_MAX = 7;
+
+export interface BossFireZone {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickCd: number;
+}
+
+export interface BaguaBurst {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  color: number;
+}
 
 export interface SimSoundEvents {
   dashed: boolean;
@@ -114,6 +142,8 @@ export interface WorldOptions {
   forceBoss?: boolean;
   juiceDemo?: boolean;
   motionDemo?: boolean;
+  vfxDemo?: boolean;
+  difficulty?: DifficultyMode;
   shopLevels?: ShopLevels;
 }
 
@@ -142,9 +172,13 @@ export interface WorldSimState {
   perfectDodgeCount: number;
   perfectDodgeWindowTimer: number;
   perfectDodgeTriggeredThisDash: boolean;
+  perfectDodgeOriginX: number;
+  perfectDodgeOriginY: number;
 
+  difficulty: DifficultyMode;
   boss: BossSimState;
   bossIntroTimer: number;
+  bossFireZones: BossFireZone[];
   wispKingSpawned: boolean;
   victorySlowMoTimer: number;
   victory: boolean;
@@ -152,8 +186,14 @@ export interface WorldSimState {
   forceBoss: boolean;
   juiceDemo: boolean;
   motionDemo: boolean;
+  vfxDemo: boolean;
+  ultAnimTimer: number;
+  ultOriginX: number;
+  ultOriginY: number;
+  baguaBursts: BaguaBurst[];
   chestStardustBonus: number;
   lastRunStardust: number;
+  fallbackDamageBonus: number;
 
   weapons: WeaponLevels;
   passives: PassiveLevels;
@@ -238,6 +278,8 @@ export function createWorldSim(
   const forceBoss = Boolean(opts.forceBoss);
   const juiceDemo = Boolean(opts.juiceDemo);
   const motionDemo = Boolean(opts.motionDemo);
+  const vfxDemo = Boolean(opts.vfxDemo);
+  const difficulty: DifficultyMode = opts.difficulty ?? 'normal';
 
   const world: WorldSimState = {
     phase: 'playing',
@@ -262,8 +304,12 @@ export function createWorldSim(
     perfectDodgeCount: 0,
     perfectDodgeWindowTimer: 0,
     perfectDodgeTriggeredThisDash: false,
+    perfectDodgeOriginX: 0,
+    perfectDodgeOriginY: 0,
+    difficulty,
     boss: createBossState(),
     bossIntroTimer: 0,
+    bossFireZones: [],
     wispKingSpawned: false,
     victorySlowMoTimer: 0,
     victory: false,
@@ -271,8 +317,14 @@ export function createWorldSim(
     forceBoss,
     juiceDemo,
     motionDemo,
+    vfxDemo,
+    ultAnimTimer: 0,
+    ultOriginX: 0,
+    ultOriginY: 0,
+    baguaBursts: [],
     chestStardustBonus: 0,
     lastRunStardust: 0,
+    fallbackDamageBonus: 0,
     weapons: {
       w_talisman: 1,
       w_blade: 0,
@@ -352,11 +404,14 @@ export function createWorldSim(
   if (juiceDemo) {
     spawnJuiceDemoRoster(world);
   }
+  if (vfxDemo) {
+    setupVfxDemo(world);
+  }
   if (forceBoss) {
-    spawnBossState(world.boss, world.hero.x, world.hero.y, 0.35);
+    spawnBossSafely(world, 0.35);
     world.events.bossAlert = true;
   }
-  if (stressCount === 0 && !juiceDemo && !motionDemo) {
+  if (stressCount === 0 && !juiceDemo && !motionDemo && !vfxDemo) {
     spawnBreakable(world, 'crate', 165, -75);
     spawnBreakable(world, 'small_lantern', -155, 80);
   }
@@ -364,9 +419,16 @@ export function createWorldSim(
   return world;
 }
 
-export function resetWorldSim(world: WorldSimState, shopLevels?: ShopLevels): void {
+export function resetWorldSim(
+  world: WorldSimState,
+  shopLevels?: ShopLevels,
+  difficulty?: DifficultyMode,
+): void {
   if (shopLevels) {
     world.shopLevels = { ...shopLevels };
+  }
+  if (difficulty) {
+    world.difficulty = difficulty;
   }
   const maxHp = world.heroDef.maxHp + world.shopLevels.hp * 20;
   world.phase = 'playing';
@@ -389,14 +451,18 @@ export function resetWorldSim(world: WorldSimState, shopLevels?: ShopLevels): vo
   world.perfectDodgeCount = 0;
   world.perfectDodgeWindowTimer = 0;
   world.perfectDodgeTriggeredThisDash = false;
+  world.perfectDodgeOriginX = 0;
+  world.perfectDodgeOriginY = 0;
   world.boss = createBossState();
   world.bossIntroTimer = 0;
+  world.bossFireZones.length = 0;
   world.wispKingSpawned = false;
   world.victorySlowMoTimer = 0;
   world.victory = false;
   world.chest = createChestState();
   world.chestStardustBonus = 0;
   world.lastRunStardust = 0;
+  world.fallbackDamageBonus = 0;
   world.weapons = { w_talisman: 1, w_blade: 0, w_kitsune_ring: 0 };
   world.passives = { p_spirit: 0, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 };
   world.evolutions = { w_talisman: null, w_blade: null, w_kitsune_ring: null };
@@ -407,6 +473,10 @@ export function resetWorldSim(world: WorldSimState, shopLevels?: ShopLevels): vo
   world.dashTrailTimer = 0;
   world.afterimageClones.length = 0;
   world.chainLightningArcs.length = 0;
+  world.baguaBursts.length = 0;
+  world.ultAnimTimer = 0;
+  world.ultOriginX = 0;
+  world.ultOriginY = 0;
   world.weaponCooldowns = { w_talisman: 0.25, w_blade: 0, w_kitsune_ring: 0 };
   world.foxfireAngle = 0;
   world.pendingUpgradeChoices = [];
@@ -463,6 +533,61 @@ export function refreshActiveSynergies(world: WorldSimState): void {
   world.activeSynergies = next;
 }
 
+const OBSTACLE_SCRATCH: ObstacleCircle[] = [];
+
+function resolveActorObstacles(
+  x: number,
+  y: number,
+  actorRadius: number,
+  obstacles: ObstacleCircle[],
+): { x: number; y: number } {
+  let rx = x;
+  let ry = y;
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i]!;
+    const dx = rx - ob.x;
+    const dy = ry - ob.y;
+    const minDist = actorRadius + ob.radius;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < minDist * minDist) {
+      const dist = Math.sqrt(distSq);
+      if (dist > 1e-4) {
+        const push = minDist - dist;
+        rx += (dx / dist) * push;
+        ry += (dy / dist) * push;
+      } else {
+        rx += minDist;
+      }
+    }
+  }
+  return { x: rx, y: ry };
+}
+
+/**
+ * Post-modal safety buffer when returning from level-up or chest screens:
+ * grants 0.45s invulnerability and gently pushes enemies within 110px away.
+ */
+export function applyPostModalBuffer(world: WorldSimState): void {
+  world.hero.damageInvulnRemaining = Math.max(world.hero.damageInvulnRemaining, 0.45);
+  const hx = world.hero.x;
+  const hy = world.hero.y;
+  const e = world.enemies;
+  for (let i = 0; i < e.activeCount; i++) {
+    const id = e.activeIds[i]!;
+    const dx = e.x[id]! - hx;
+    const dy = e.y[id]! - hy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 110) {
+      const ang = dist > 1e-3 ? Math.atan2(dy, dx) : (id % 8) * (Math.PI / 4);
+      const pushDist = 118;
+      e.x[id] = hx + Math.cos(ang) * pushDist;
+      e.y[id] = hy + Math.sin(ang) * pushDist;
+      e.prevX[id] = e.x[id]!;
+      e.prevY[id] = e.y[id]!;
+    }
+  }
+}
+
 export function selectUpgradeChoice(world: WorldSimState, index: number): boolean {
   if (world.phase !== 'levelup') return false;
   const choice = world.pendingUpgradeChoices[index];
@@ -477,6 +602,14 @@ export function selectUpgradeChoice(world: WorldSimState, index: number): boolea
   } else if (choice.kind === 'weapon') {
     const wid = choice.id as WeaponId;
     world.weapons[wid] = Math.min(choice.maxLevel, (world.weapons[wid] ?? 0) + 1);
+  } else if (choice.kind === 'fallback') {
+    if (choice.id === 'fallback_heal') {
+      world.hero.hp = Math.min(world.hero.maxHp, world.hero.hp + Math.round(world.hero.maxHp * 0.3));
+    } else if (choice.id === 'fallback_power') {
+      world.fallbackDamageBonus += 1;
+    } else if (choice.id === 'fallback_stardust') {
+      world.chestStardustBonus += 30;
+    }
   } else {
     const pid = choice.id as PassiveId;
     world.passives[pid] = Math.min(choice.maxLevel, (world.passives[pid] ?? 0) + 1);
@@ -485,6 +618,7 @@ export function selectUpgradeChoice(world: WorldSimState, index: number): boolea
   refreshActiveSynergies(world);
   world.pendingUpgradeChoices = [];
   world.phase = 'playing';
+  applyPostModalBuffer(world);
   return true;
 }
 
@@ -513,10 +647,11 @@ export function claimChestReward(world: WorldSimState): void {
   }
   refreshActiveSynergies(world);
   world.phase = 'playing';
+  applyPostModalBuffer(world);
 }
 
 export function getDamageMultiplier(world: WorldSimState): number {
-  return 1 + world.shopLevels.damage * 0.1;
+  return 1 + world.shopLevels.damage * 0.1 + world.fallbackDamageBonus * 0.08;
 }
 
 export function getCooldownMultiplier(world: WorldSimState): number {
@@ -563,8 +698,10 @@ export function triggerPerfectDodge(world: WorldSimState): void {
   world.ultCharge = Math.min(100, world.ultCharge + 40);
   world.perfectDodgeCount += 1;
   world.perfectDodgeTriggeredThisDash = true;
+  world.perfectDodgeOriginX = world.hero.x;
+  world.perfectDodgeOriginY = world.hero.y;
   world.events.perfectDodge = true;
-  world.shakeIntensity = Math.max(world.shakeIntensity, 4.5);
+  world.shakeIntensity = Math.max(world.shakeIntensity, 5.5);
   pushFx(world, 'lightning', world.hero.x, world.hero.y - 16, 1.35, false);
 
   // Synergy: 残影追击 — spawn afterimage clone at origin that fires primary weapon volley
@@ -586,9 +723,11 @@ export function triggerPerfectDodge(world: WorldSimState): void {
 export function checkPerfectDodgeOnDash(world: WorldSimState): boolean {
   if (world.perfectDodgeTriggeredThisDash) return false;
   const p = world.projectiles;
+  const e = world.enemies;
   const hero = world.hero;
-  const detectPad = 12;
+  const detectPad = 28;
 
+  // 1. Enemy & Boss projectiles
   for (let i = 0; i < p.activeCount; i++) {
     const id = p.activeIds[i]!;
     const kind = p.kind[id]!;
@@ -602,6 +741,38 @@ export function checkPerfectDodgeOnDash(world: WorldSimState): boolean {
       return true;
     }
   }
+
+  // 2. Any melee / elite / diving enemy within radius + 28px
+  for (let i = 0; i < e.activeCount; i++) {
+    const id = e.activeIds[i]!;
+    const dx = e.x[id]! - hero.x;
+    const dy = e.y[id]! - hero.y;
+    const threshold = hero.radius + e.radius[id]! + detectPad;
+    if (dx * dx + dy * dy <= threshold * threshold) {
+      triggerPerfectDodge(world);
+      return true;
+    }
+  }
+
+  // 3. Boss body or Boss slam telegraph ring edge
+  if (world.boss.active) {
+    const bdx = world.boss.x - hero.x;
+    const bdy = world.boss.y - hero.y;
+    const bodyThresh = hero.radius + BOSS_ONI.radius + detectPad;
+    if (bdx * bdx + bdy * bdy <= bodyThresh * bodyThresh) {
+      triggerPerfectDodge(world);
+      return true;
+    }
+    if (world.boss.aiState === 'slam_windup') {
+      const sdx = world.boss.slamX - hero.x;
+      const sdy = world.boss.slamY - hero.y;
+      const slamThresh = world.boss.slamRadius + hero.radius + detectPad;
+      if (sdx * sdx + sdy * sdy <= slamThresh * slamThresh) {
+        triggerPerfectDodge(world);
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -609,7 +780,11 @@ export function triggerUltimate(world: WorldSimState): boolean {
   if (world.phase !== 'playing' || world.ultCharge < 100) return false;
   world.ultCharge = 0;
   world.events.ultimate = true;
-  world.shakeIntensity = Math.max(world.shakeIntensity, 14);
+  world.shakeIntensity = Math.max(world.shakeIntensity, 16);
+  world.hitStopRemaining = Math.max(world.hitStopRemaining, 0.12);
+  world.ultAnimTimer = 1.05;
+  world.ultOriginX = world.hero.x;
+  world.ultOriginY = world.hero.y;
 
   const dmg = Math.round(180 * getDamageMultiplier(world) * (1 + world.passives.p_spirit * 0.18));
   const e = world.enemies;
@@ -645,11 +820,39 @@ export function triggerUltimate(world: WorldSimState): boolean {
   return true;
 }
 
+export function spawnBossSafely(world: WorldSimState, angle = 0.35): void {
+  const diff = getDifficultyConfig(world.difficulty);
+  spawnBossState(world.boss, world.hero.x, world.hero.y, angle, diff.bossHp);
+  world.bossIntroTimer = 1.5;
+  world.hero.damageInvulnRemaining = Math.max(world.hero.damageInvulnRemaining, 1.5);
+
+  // Push any close-range mobs out to >= 200px so Boss intro never causes a spawn-on-face death
+  const hx = world.hero.x;
+  const hy = world.hero.y;
+  const e = world.enemies;
+  for (let i = 0; i < e.activeCount; i++) {
+    const id = e.activeIds[i]!;
+    const dx = e.x[id]! - hx;
+    const dy = e.y[id]! - hy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 180) {
+      const ang = dist > 1e-3 ? Math.atan2(dy, dx) : (id % 8) * (Math.PI / 4);
+      e.x[id] = hx + Math.cos(ang) * 200;
+      e.y[id] = hy + Math.sin(ang) * 200;
+      e.prevX[id] = e.x[id]!;
+      e.prevY[id] = e.y[id]!;
+    }
+  }
+}
+
 export function damageHero(world: WorldSimState, amount: number): void {
   if (world.phase !== 'playing' || amount <= 0) return;
   if (isHeroInvulnerable(world.hero)) return;
 
-  world.hero.hp = Math.max(0, world.hero.hp - amount);
+  const diff = getDifficultyConfig(world.difficulty);
+  const finalAmount = Math.max(1, Math.round(amount * diff.damageMult));
+
+  world.hero.hp = Math.max(0, world.hero.hp - finalAmount);
   world.hero.damageInvulnRemaining = 0.55;
   world.hero.damageFlashRemaining = 0.18;
   world.shakeIntensity = Math.max(world.shakeIntensity, 5.5);
@@ -666,7 +869,7 @@ export function damageHero(world: WorldSimState, amount: number): void {
     }
 
     world.lastRunStardust =
-      computeStardustEarned(world.kills, world.elapsedSec, world.boss.defeated) +
+      computeStardustEarned(world.kills, world.elapsedSec, world.boss.defeated, world.difficulty) +
       world.chestStardustBonus;
     world.phase = 'gameover';
   }
@@ -678,7 +881,7 @@ export function spawnEnemy(
   x: number,
   y: number,
   hpScale = 1,
-  opts?: { isElite?: boolean; isMini?: boolean; isCharmDropper?: boolean },
+  opts?: { isElite?: boolean; isMini?: boolean; isCharmDropper?: boolean; speedScale?: number },
 ): number {
   const id = world.enemies.alloc();
   if (id === -1) return -1;
@@ -687,9 +890,10 @@ export function spawnEnemy(
   const isElite = Boolean(opts?.isElite);
   const isMini = Boolean(opts?.isMini);
   const isCharmDropper = Boolean(opts?.isCharmDropper);
+  const diff = getDifficultyConfig(world.difficulty);
 
-  const hpMult = isCharmDropper ? 5.5 : isElite ? 3.0 : isMini ? 0.45 : 1.0;
-  const spdMult = isElite ? 1.12 : isMini ? 1.15 : 1.0;
+  const hpMult = (isCharmDropper ? 5.5 : isElite ? 3.2 : isMini ? 0.45 : 1.0) * diff.hpMult;
+  const spdMult = (isElite ? 1.14 : isMini ? 1.15 : 1.0) * (opts?.speedScale ?? 1) * diff.speedMult;
   const radMult = isCharmDropper ? 1.65 : isElite ? 1.3 : isMini ? 0.72 : 1.0;
 
   e.kind[id] = def.index;
@@ -706,7 +910,14 @@ export function spawnEnemy(
   e.radius[id] = def.radius * radMult;
   e.speed[id] = def.speed * spdMult;
   e.phase[id] = nextRand(world) * Math.PI * 2;
-  e.stateTimer[id] = kind === 'e_noh_mask' ? 2.2 : kind === 'e_tengu' ? 1.8 : 0.4 + nextRand(world) * 1.1;
+  e.stateTimer[id] =
+    kind === 'e_noh_mask'
+      ? 2.2
+      : kind === 'e_tengu'
+        ? 1.7
+        : kind === 'e_faceless'
+          ? 2.4
+          : 0.4 + nextRand(world) * 1.1;
   e.flashTimer[id] = 0;
   e.squashTimer[id] = 0;
   e.foxHitCd[id] = 0;
@@ -718,6 +929,7 @@ export function spawnEnemy(
   e.alpha[id] = 1;
   e.targetX[id] = x;
   e.targetY[id] = y;
+  e.eliteRingCd[id] = 2.4 + nextRand(world) * 1.4;
 
   world.spawnedKindMask |= 1 << def.index;
   return id;
@@ -751,6 +963,43 @@ function spawnJuiceDemoRoster(world: WorldSimState): void {
     spawnEnemy(world, def.kind, colX, -105, 1, { isElite: k === 4 });
     spawnEnemy(world, def.kind, colX, 118, 1);
   }
+}
+
+function setupVfxDemo(world: WorldSimState): void {
+  world.weapons.w_talisman = 5;
+  world.weapons.w_blade = 5;
+  world.weapons.w_kitsune_ring = 5;
+  world.evolutions.w_talisman = 'evo_talisman_rain';
+  world.evolutions.w_blade = 'evo_blade_ring';
+  world.evolutions.w_kitsune_ring = 'evo_kitsune_thunder';
+  world.passives.p_fan = 1;
+  world.passives.p_spirit = 2;
+  world.ultCharge = 100;
+  world.weaponCooldowns.w_talisman = 0;
+
+  // Outer ring of yokai at 210..275px so inner Yin-Yang Taijitu, Wind Blade Ring, Talisman Rain & outer Thunder Kitsune chains stay crisp & unclogged
+  const ringCount = 12;
+  for (let i = 0; i < ringCount; i++) {
+    const ang = (i / ringCount) * Math.PI * 2;
+    const dist = i % 2 === 0 ? 215 : 275;
+    const def = ENEMY_LIST[i % 4]!;
+    spawnEnemy(world, def.kind, Math.cos(ang) * dist, Math.sin(ang) * dist, 18, {
+      isElite: i % 4 === 0,
+    });
+  }
+  world.ultAnimTimer = 0.88;
+  world.ultOriginX = 0;
+  world.ultOriginY = 0;
+  world.chainLightningArcs.push(
+    { x1: 145, y1: -35, x2: 235, y2: -115, life: 0.45 },
+    { x1: 235, y1: -115, x2: 265, y2: 45, life: 0.45 },
+    { x1: -145, y1: 35, x2: -245, y2: -85, life: 0.45 },
+    { x1: -175, y1: -15, x2: -240, y2: 120, life: 0.45 },
+  );
+  world.baguaBursts.push(
+    { x: 215, y: 0, life: 0.48, maxLife: 0.48, color: 0x3df5ff },
+    { x: -215, y: 0, life: 0.48, maxLife: 0.48, color: 0x3df5ff },
+  );
 }
 
 function spawnXpGem(world: WorldSimState, x: number, y: number, value: number): void {
@@ -1006,7 +1255,7 @@ export function stepWorldSim(world: WorldSimState, input: NormalizedInput, dt: n
     if (world.victorySlowMoTimer === 0) {
       world.victory = true;
       world.lastRunStardust =
-        computeStardustEarned(world.kills, world.elapsedSec, true) +
+        computeStardustEarned(world.kills, world.elapsedSec, true, world.difficulty) +
         world.chestStardustBonus +
         120;
       world.phase = 'gameover';
@@ -1026,7 +1275,7 @@ export function stepWorldSim(world: WorldSimState, input: NormalizedInput, dt: n
 
   const prevSquash = world.hero.squashEventId;
   const speedMult =
-    (1 + world.passives.p_haste * 0.12 + world.shopLevels.speed * 0.06) *
+    (1 + world.passives.p_haste * (PASSIVE_HASTE_SPD_PCT / 100) + world.shopLevels.speed * 0.06) *
     (world.bulletTimeRemaining > 0 ? 1.15 : 1);
 
   let effectiveInput = input;
@@ -1065,12 +1314,24 @@ export function stepWorldSim(world: WorldSimState, input: NormalizedInput, dt: n
   }
 
   stepHeroSim(world.hero, world.heroDef, effectiveInput, dt, speedMult);
+  // Prop base collision: active when walking, bypassed cleanly while dashing
+  if (!world.motionDemo && world.hero.dashRemaining <= 0) {
+    queryObstaclesAround(world.hero.x, world.hero.y, 120, OBSTACLE_SCRATCH);
+    const resolved = resolveActorObstacles(
+      world.hero.x,
+      world.hero.y,
+      world.hero.radius,
+      OBSTACLE_SCRATCH,
+    );
+    world.hero.x = resolved.x;
+    world.hero.y = resolved.y;
+  }
   if (
     world.hero.squashEventId !== prevSquash &&
     (world.hero.lastSquashEvent === 'dash' || world.hero.lastSquashEvent === 'dash_windup')
   ) {
     world.events.dashed = true;
-    world.perfectDodgeWindowTimer = 0.15;
+    world.perfectDodgeWindowTimer = 0.22;
     world.perfectDodgeTriggeredThisDash = false;
     pushFx(world, 'dash', world.hero.x, world.hero.y - 10, 0.9, world.hero.facing < 0);
   }
@@ -1106,10 +1367,9 @@ export function stepWorldSim(world: WorldSimState, input: NormalizedInput, dt: n
     world.shakeIntensity = Math.max(world.shakeIntensity, 5);
   }
 
-  // 5:00 Node: Boss Aka-Oni with 1.5s cinematic intro
+  // 5:00 Node: Boss Aka-Oni with 1.5s cinematic intro & anti-spawn-camp protection
   if (!world.boss.spawned && world.elapsedSec >= BOSS_SPAWN_SEC && world.stressModeCount === 0 && !world.juiceDemo) {
-    spawnBossState(world.boss, world.hero.x, world.hero.y, 0.35);
-    world.bossIntroTimer = 1.5;
+    spawnBossSafely(world, 0.35);
     world.events.bossAlert = true;
     world.shakeIntensity = Math.max(world.shakeIntensity, 10);
   }
@@ -1208,7 +1468,8 @@ function stepWaveSpawning(world: WorldSimState, dt: number): void {
   const entry = pickWeightedEnemy(phase, nextRand(world));
   const baseAngle = nextRand(world) * Math.PI * 2;
   const spawnDist = 420 + nextRand(world) * 80;
-  const eliteRoll = shouldSpawnElite(world.elapsedSec, nextRand(world));
+  const is8mHordeLeader = world.elapsedSec >= 480 && hordeActive;
+  const eliteRoll = is8mHordeLeader || shouldSpawnElite(world.elapsedSec, nextRand(world));
 
   for (let i = 0; i < entry.clusterSize; i++) {
     if (world.enemies.activeCount >= maxActive) break;
@@ -1217,7 +1478,10 @@ function stepWaveSpawning(world: WorldSimState, dt: number): void {
     const sx = world.hero.x + Math.cos(jitterAngle) * jitterDist;
     const sy = world.hero.y + Math.sin(jitterAngle) * jitterDist;
     const isElite = i === 0 && eliteRoll;
-    spawnEnemy(world, entry.kind, sx, sy, phase.hpScale, { isElite });
+    spawnEnemy(world, entry.kind, sx, sy, phase.hpScale, {
+      isElite,
+      speedScale: phase.speedScale,
+    });
   }
 }
 
@@ -1667,6 +1931,16 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
     p.x[id] = p.x[id]! + p.vx[id]! * stepDt;
     p.y[id] = p.y[id]! + p.vy[id]! * stepDt;
 
+    if (!isEnemyProj) {
+      const slot = p.trailHead[id]!;
+      p.trailX[id * TRAIL_NODES + slot] = p.prevX[id]!;
+      p.trailY[id * TRAIL_NODES + slot] = p.prevY[id]!;
+      p.trailHead[id] = (slot + 1) % TRAIL_NODES;
+      if (p.trailCount[id]! < TRAIL_NODES) {
+        p.trailCount[id] = p.trailCount[id]! + 1;
+      }
+    }
+
     if (isEnemyProj) {
       const dx = p.x[id]! - hero.x;
       const dy = p.y[id]! - (hero.y - 14);
@@ -1740,8 +2014,17 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
         const fx: FxKind = kind === PROJ_TALISMAN ? 'fire_burst' : 'hit';
         hitEnemy(world, eid, Math.round(p.damage[id]! * dmgScale), kx, ky, 165, color, true, fx);
 
-        // Evolution A: 千符雨 — AoE burst on hit
+        // Evolution A: 千符雨 — AoE burst + Bagua rune ring on hit
         if (evoTag === 1) {
+          if (world.baguaBursts.length < 16) {
+            world.baguaBursts.push({
+              x: p.x[id]!,
+              y: p.y[id]!,
+              life: 0.42,
+              maxLife: 0.42,
+              color: 0x3df5ff,
+            });
+          }
           const splashCount = world.enemyHash.queryRadius(
             p.x[id]!,
             p.y[id]!,
@@ -1757,6 +2040,14 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
               hitEnemy(world, sid, splashDmg, kx, ky, 70, 0x3df5ff, false, 'fire_burst');
             }
           }
+        } else if (evoTag === 2 && world.baguaBursts.length < 16) {
+          world.baguaBursts.push({
+            x: p.x[id]!,
+            y: p.y[id]!,
+            life: 0.36,
+            maxLife: 0.36,
+            color: 0xe879f9,
+          });
         }
 
         p.lastHitEnemy[id] = eid;
@@ -1773,7 +2064,12 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
 function stepEnemies(world: WorldSimState, dt: number): void {
   const e = world.enemies;
   const hero = world.hero;
-  const highDensity = e.activeCount > 240;
+  const highDensity = e.activeCount >= 220;
+  if (!highDensity && !world.motionDemo) {
+    queryObstaclesAround(hero.x, hero.y, 700, OBSTACLE_SCRATCH);
+  } else {
+    OBSTACLE_SCRATCH.length = 0;
+  }
 
   for (let i = 0; i < e.activeCount; i++) {
     const id = e.activeIds[i]!;
@@ -1799,10 +2095,102 @@ function stepEnemies(world: WorldSimState, dt: number): void {
     const dirX = dx / dist;
     const dirY = dy / dist;
 
-    if (def.behavior === 'chase' || def.behavior === 'heavy_chase' || def.behavior === 'split_chase') {
+    const diff = getDifficultyConfig(world.difficulty);
+
+    // Elite periodic 8-direction slow ring barrage (10-direction in Shura)
+    if (e.isElite[id] === 1) {
+      e.eliteRingCd[id] = e.eliteRingCd[id]! - dt;
+      if (e.eliteRingCd[id]! <= 0 && dist < 440) {
+        e.eliteRingCd[id] = 4.2;
+        const ringCount = 8 + diff.projectileBonus * 2;
+        for (let rk = 0; rk < ringCount; rk++) {
+          const rAng = (rk / ringCount) * Math.PI * 2;
+          const pid = world.projectiles.alloc();
+          if (pid === -1) break;
+          const p = world.projectiles;
+          p.kind[pid] = PROJ_ENEMY_WATER;
+          p.level[pid] = 1;
+          p.x[pid] = e.x[id]!;
+          p.y[pid] = e.y[id]! - 12;
+          p.prevX[pid] = e.x[id]!;
+          p.prevY[pid] = e.y[id]! - 12;
+          p.vx[pid] = Math.cos(rAng) * 145;
+          p.vy[pid] = Math.sin(rAng) * 145;
+          p.speed[pid] = 145;
+          p.damage[pid] = 11;
+          p.radius[pid] = 6.5;
+          p.life[pid] = 2.8;
+          p.maxLife[pid] = 2.8;
+          p.pierce[pid] = 1;
+          p.targetId[pid] = -1;
+          p.lastHitEnemy[pid] = -1;
+          p.spin[pid] = rAng;
+          p.boomerangReturning[pid] = 0;
+        }
+      }
+    }
+
+    if (def.behavior === 'chase') {
       e.vx[id] = dirX * e.speed[id]!;
       e.vy[id] = dirY * e.speed[id]!;
       e.alpha[id] = 1;
+    } else if (def.behavior === 'heavy_chase') {
+      // 白骨小鬼: heavy chase + 0.55s cleave warning ring when close
+      e.alpha[id] = 1;
+      if (e.aiState[id] === 0) {
+        e.vx[id] = dirX * e.speed[id]!;
+        e.vy[id] = dirY * e.speed[id]!;
+        e.stateTimer[id] = Math.max(0, e.stateTimer[id]! - dt);
+        if (dist < 85 && e.stateTimer[id]! <= 0) {
+          e.aiState[id] = 1;
+          e.stateTimer[id] = 0.55;
+          e.targetX[id] = e.x[id]!;
+          e.targetY[id] = e.y[id]!;
+        }
+      } else {
+        e.vx[id] = 0;
+        e.vy[id] = 0;
+        e.stateTimer[id] = e.stateTimer[id]! - dt;
+        if (e.stateTimer[id]! <= 0) {
+          e.aiState[id] = 0;
+          e.stateTimer[id] = 2.1;
+          if (Math.hypot(hero.x - e.x[id]!, hero.y - e.y[id]!) <= 78 + hero.radius) {
+            damageHero(world, def.contactDamage);
+          }
+          pushFx(world, 'hit', e.x[id]!, e.y[id]!, 1.35, false);
+        }
+      }
+    } else if (def.behavior === 'split_chase') {
+      // 毒河童: chases + spits periodic venom orb
+      e.vx[id] = dirX * e.speed[id]!;
+      e.vy[id] = dirY * e.speed[id]!;
+      e.alpha[id] = 1;
+      e.stateTimer[id] = e.stateTimer[id]! - dt;
+      if (e.stateTimer[id]! <= 0 && dist < 350) {
+        e.stateTimer[id] = 2.6;
+        const pid = world.projectiles.alloc();
+        if (pid !== -1) {
+          const p = world.projectiles;
+          p.kind[pid] = PROJ_ENEMY_WATER;
+          p.level[pid] = 1;
+          p.x[pid] = e.x[id]!;
+          p.y[pid] = e.y[id]! - 12;
+          p.prevX[pid] = e.x[id]!;
+          p.prevY[pid] = e.y[id]! - 12;
+          p.vx[pid] = dirX * 185;
+          p.vy[pid] = dirY * 185;
+          p.speed[pid] = 185;
+          p.damage[pid] = 11;
+          p.radius[pid] = 6.5;
+          p.life[pid] = 2.4;
+          p.maxLife[pid] = 2.4;
+          p.pierce[pid] = 1;
+          p.targetId[pid] = -1;
+          p.lastHitEnemy[pid] = -1;
+          p.spin[pid] = 0;
+          p.boomerangReturning[pid] = 0;
+        }
+      }
     } else if (def.behavior === 'hop_dash') {
       e.stateTimer[id] = e.stateTimer[id]! - dt;
       if (e.stateTimer[id]! <= 0) {
@@ -1827,10 +2215,16 @@ function stepEnemies(world: WorldSimState, dt: number): void {
       e.alpha[id] = 1;
 
       e.stateTimer[id] = e.stateTimer[id]! - dt;
-      if (e.stateTimer[id]! <= 0 && dist < 340) {
-        e.stateTimer[id] = 2.2;
-        const pid = world.projectiles.alloc();
-        if (pid !== -1) {
+      if (e.stateTimer[id]! <= 0 && dist < 360) {
+        e.stateTimer[id] = 2.15;
+        // 3-way water orb fan (4-way in Shura)
+        const baseAng = Math.atan2(dirY, dirX);
+        const fanShots = 3 + diff.projectileBonus;
+        const spreadStep = 0.24;
+        for (let f = 0; f < fanShots; f++) {
+          const ang = baseAng + (f - (fanShots - 1) * 0.5) * spreadStep;
+          const pid = world.projectiles.alloc();
+          if (pid === -1) break;
           const p = world.projectiles;
           p.kind[pid] = PROJ_ENEMY_WATER;
           p.level[pid] = 1;
@@ -1838,9 +2232,9 @@ function stepEnemies(world: WorldSimState, dt: number): void {
           p.y[pid] = e.y[id]! - 12;
           p.prevX[pid] = e.x[id]!;
           p.prevY[pid] = e.y[id]! - 12;
-          p.vx[pid] = dirX * 190;
-          p.vy[pid] = dirY * 190;
-          p.speed[pid] = 190;
+          p.vx[pid] = Math.cos(ang) * 195;
+          p.vy[pid] = Math.sin(ang) * 195;
+          p.speed[pid] = 195;
           p.damage[pid] = 10;
           p.radius[pid] = 6;
           p.life[pid] = 2.4;
@@ -1848,19 +2242,19 @@ function stepEnemies(world: WorldSimState, dt: number): void {
           p.pierce[pid] = 1;
           p.targetId[pid] = -1;
           p.lastHitEnemy[pid] = -1;
-          p.spin[pid] = 0;
+          p.spin[pid] = ang;
           p.boomerangReturning[pid] = 0;
         }
       }
     } else if (def.behavior === 'stealth_blink') {
-      // 能面 (Noh Phantom): 0 = visible chase -> 1 = stealth (alpha 0.15) + 0.5s blink warning -> teleport
+      // 素伞妖: stealths & blinks 180px ahead of hero's movement path with 0.55s ground red-circle telegraph
       e.stateTimer[id] = e.stateTimer[id]! - dt;
       if (e.aiState[id] === 0) {
         e.alpha[id] = 1;
         e.vx[id] = dirX * e.speed[id]!;
         e.vy[id] = dirY * e.speed[id]!;
         if (e.stateTimer[id]! <= 0) {
-          e.aiState[id] = 1; // enter stealth
+          e.aiState[id] = 1;
           e.stateTimer[id] = 1.25;
           e.alpha[id] = 0.15;
         }
@@ -1868,11 +2262,14 @@ function stepEnemies(world: WorldSimState, dt: number): void {
         e.alpha[id] = 0.15;
         e.vx[id] = dirX * e.speed[id]! * 1.1;
         e.vy[id] = dirY * e.speed[id]! * 1.1;
-        if (e.stateTimer[id]! <= 0.5 && e.targetX[id] === e.x[id]!) {
-          const ang = nextRand(world) * Math.PI * 2;
-          e.targetX[id] = hero.x + Math.cos(ang) * 95;
-          e.targetY[id] = hero.y + Math.sin(ang) * 95;
-          e.aiState[id] = 2; // 0.5s blink warning circle at targetX, targetY
+        if (e.stateTimer[id]! <= 0.55) {
+          const hSpd = Math.hypot(hero.vx, hero.vy);
+          const fwdX = hSpd > 20 ? hero.vx / hSpd : hero.facing;
+          const fwdY = hSpd > 20 ? hero.vy / hSpd : 0;
+          e.targetX[id] = hero.x + fwdX * 180;
+          e.targetY[id] = hero.y + fwdY * 180;
+          e.stateTimer[id] = 0.55;
+          e.aiState[id] = 2; // 0.55s blink warning circle ahead of hero
         }
       } else {
         e.alpha[id] = 0.15;
@@ -1890,7 +2287,7 @@ function stepEnemies(world: WorldSimState, dt: number): void {
         }
       }
     } else if (def.behavior === 'swoop_dive') {
-      // 天狗鸦 (Tengu Crow): 0 = far orbit -> 1 = 0.65s ground telegraph line -> 2 = straight dive -> 0
+      // 赤焰鬼火: orbit -> 0.65s bold crimson telegraph line -> high-speed 450px/s dive
       e.stateTimer[id] = e.stateTimer[id]! - dt;
       if (e.aiState[id] === 0) {
         e.alpha[id] = 1;
@@ -1901,28 +2298,27 @@ function stepEnemies(world: WorldSimState, dt: number): void {
         e.vx[id] = (dirX * radial + perpX) * e.speed[id]!;
         e.vy[id] = (dirY * radial + perpY) * e.speed[id]!;
         if (e.stateTimer[id]! <= 0 && dist < 420) {
-          e.aiState[id] = 1; // lock dive target & telegraph 0.65s
+          e.aiState[id] = 1;
           e.stateTimer[id] = 0.65;
-          e.targetX[id] = hero.x + dirX * 110;
-          e.targetY[id] = hero.y + dirY * 110;
+          e.targetX[id] = hero.x + dirX * 120;
+          e.targetY[id] = hero.y + dirY * 120;
         }
       } else if (e.aiState[id] === 1) {
         e.vx[id] = 0;
         e.vy[id] = 0;
         if (e.stateTimer[id]! <= 0) {
-          e.aiState[id] = 2; // fast straight dive
-          e.stateTimer[id] = 0.75;
+          e.aiState[id] = 2;
+          e.stateTimer[id] = 0.72;
           const ddx = e.targetX[id]! - e.x[id]!;
           const ddy = e.targetY[id]! - e.y[id]!;
           const dlen = Math.hypot(ddx, ddy) || 1;
-          e.vx[id] = (ddx / dlen) * 390;
-          e.vy[id] = (ddy / dlen) * 390;
+          e.vx[id] = (ddx / dlen) * 450;
+          e.vy[id] = (ddy / dlen) * 450;
         }
       } else {
-        // Keep diving straight along locked velocity
         if (e.stateTimer[id]! <= 0) {
           e.aiState[id] = 0;
-          e.stateTimer[id] = 2.0 + nextRand(world) * 0.8;
+          e.stateTimer[id] = 1.9 + nextRand(world) * 0.7;
         }
       }
     } else {
@@ -1972,6 +2368,12 @@ function stepEnemies(world: WorldSimState, dt: number): void {
     e.x[id] = e.x[id]! + (e.vx[id]! + e.knockVx[id]! + sepX) * dt;
     e.y[id] = e.y[id]! + (e.vy[id]! + e.knockVy[id]! + sepY) * dt;
 
+    if (OBSTACLE_SCRATCH.length > 0 && def.behavior !== 'orbit_swarm' && def.behavior !== 'swoop_dive') {
+      const res = resolveActorObstacles(e.x[id]!, e.y[id]!, e.radius[id]!, OBSTACLE_SCRATCH);
+      e.x[id] = res.x;
+      e.y[id] = res.y;
+    }
+
     if (e.aiState[id] !== 2 || def.behavior !== 'stealth_blink') {
       const contactR = e.radius[id]! + hero.radius - 2;
       const hdx = hero.x - e.x[id]!;
@@ -1984,13 +2386,43 @@ function stepEnemies(world: WorldSimState, dt: number): void {
 }
 
 function stepBoss(world: WorldSimState, dt: number): void {
+  // Step persistent 4-second burning fire rings even if Boss moved/died
+  for (let i = world.bossFireZones.length - 1; i >= 0; i--) {
+    const fz = world.bossFireZones[i]!;
+    fz.life -= dt;
+    fz.tickCd -= dt;
+    if (fz.life <= 0) {
+      world.bossFireZones.splice(i, 1);
+      continue;
+    }
+    if (fz.tickCd <= 0) {
+      fz.tickCd = 0.65;
+      const dist = Math.hypot(world.hero.x - fz.x, world.hero.y - fz.y);
+      if (dist <= fz.radius + world.hero.radius * 0.5) {
+        damageHero(world, 12);
+      }
+    }
+  }
+
   if (!world.boss.active) return;
   if (world.bossIntroTimer > 0) return;
+
+  const diff = getDifficultyConfig(world.difficulty);
 
   stepBossState(world.boss, world.hero.x, world.hero.y, dt, {
     onSlamImpact: (sx, sy, radius, damage) => {
       world.shakeIntensity = Math.max(world.shakeIntensity, 12);
       pushFx(world, 'fire_burst', sx, sy, 1.8, false);
+      if (world.bossFireZones.length < 6) {
+        world.bossFireZones.push({
+          x: sx,
+          y: sy,
+          radius,
+          life: 4.0,
+          maxLife: 4.0,
+          tickCd: 0.6,
+        });
+      }
       const dist = Math.hypot(world.hero.x - sx, world.hero.y - sy);
       if (dist <= radius + world.hero.radius * 0.5) {
         damageHero(world, damage);
@@ -1998,12 +2430,13 @@ function stepBoss(world: WorldSimState, dt: number): void {
     },
     onFireFan: (bx, by, tx, ty, count) => {
       const baseAngle = Math.atan2(ty - by, tx - bx);
-      const spread = 1.15;
-      for (let i = 0; i < count; i++) {
+      const totalCount = count + diff.projectileBonus * 2;
+      const spread = world.boss.phase === 2 ? 1.48 : 1.25;
+      for (let i = 0; i < totalCount; i++) {
         const ang =
-          count <= 1
+          totalCount <= 1
             ? baseAngle
-            : baseAngle - spread * 0.5 + (i / (count - 1)) * spread;
+            : baseAngle - spread * 0.5 + (i / (totalCount - 1)) * spread;
         const pid = world.projectiles.alloc();
         if (pid === -1) break;
         const p = world.projectiles;
@@ -2062,7 +2495,10 @@ function stepGems(world: WorldSimState, dt: number): void {
   const g = world.gems;
   const hero = world.hero;
   const magnetRadius =
-    88 * (1 + world.passives.p_magatama * 0.35 + world.shopLevels.pickup * 0.2);
+    88 *
+    (1 +
+      world.passives.p_magatama * (PASSIVE_MAGATAMA_RADIUS_PCT / 100) +
+      world.shopLevels.pickup * 0.2);
   const magnetSq = magnetRadius * magnetRadius;
   const pickupSq = 22 * 22;
 
@@ -2120,6 +2556,17 @@ function stepGems(world: WorldSimState, dt: number): void {
 }
 
 function stepTransientVfx(world: WorldSimState, dt: number): void {
+  if (world.ultAnimTimer > 0) {
+    world.ultAnimTimer = Math.max(0, world.ultAnimTimer - dt);
+  }
+  for (let i = world.baguaBursts.length - 1; i >= 0; i--) {
+    const b = world.baguaBursts[i]!;
+    b.life -= dt;
+    if (b.life <= 0) {
+      world.baguaBursts.splice(i, 1);
+    }
+  }
+
   const dn = world.damageNumbers;
   for (let i = dn.activeCount - 1; i >= 0; i--) {
     const id = dn.activeIds[i]!;

@@ -1,102 +1,10 @@
-import { Container, Sprite, type Texture, TilingSprite } from 'pixi.js';
-
-function hash2d(x: number, y: number, seed = 1337): number {
-  let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-}
-
-const PROP_TEXTURE_KEYS = [
-  'prop_torii',
-  'prop_stall_lantern',
-  'prop_lantern_post',
-  'prop_sakura',
-  'prop_stone_lantern',
-  'prop_stall_takoyaki',
-] as const;
-
-interface PropSpec {
-  key: (typeof PROP_TEXTURE_KEYS)[number];
-  scale: number;
-  halfWidth: number;
-  height: number;
-  glowColor: number | null;
-  glowScale: number;
-  glowOffsetY: number;
-  shadowScaleX: number;
-  shadowScaleY: number;
-}
-
-// Relative to Feiyin (~140px world height):
-// Stalls ~1.3x (182px), Torii ~1.8x (252px), Sakura ~2.0x (280px), Stone Lantern ~0.8x (112px)
-const PROP_SPECS: PropSpec[] = [
-  {
-    key: 'prop_torii',
-    scale: 0.97,
-    halfWidth: 92,
-    height: 245,
-    glowColor: 0xff3d6e,
-    glowScale: 1.85,
-    glowOffsetY: -46,
-    shadowScaleX: 3.4,
-    shadowScaleY: 1.4,
-  },
-  {
-    key: 'prop_stall_lantern',
-    scale: 0.7,
-    halfWidth: 82,
-    height: 178,
-    glowColor: 0xffb347,
-    glowScale: 2.1,
-    glowOffsetY: -38,
-    shadowScaleX: 3.1,
-    shadowScaleY: 1.45,
-  },
-  {
-    key: 'prop_lantern_post',
-    scale: 0.79,
-    halfWidth: 52,
-    height: 184,
-    glowColor: 0x3df5ff,
-    glowScale: 1.75,
-    glowOffsetY: -68,
-    shadowScaleX: 1.85,
-    shadowScaleY: 1.0,
-  },
-  {
-    key: 'prop_sakura',
-    scale: 1.07,
-    halfWidth: 116,
-    height: 272,
-    glowColor: 0xff6b9d,
-    glowScale: 2.15,
-    glowOffsetY: -78,
-    shadowScaleX: 3.8,
-    shadowScaleY: 1.5,
-  },
-  {
-    key: 'prop_stone_lantern',
-    scale: 0.7,
-    halfWidth: 32,
-    height: 110,
-    glowColor: 0xffd36b,
-    glowScale: 1.45,
-    glowOffsetY: -42,
-    shadowScaleX: 1.5,
-    shadowScaleY: 0.9,
-  },
-  {
-    key: 'prop_stall_takoyaki',
-    scale: 0.7,
-    halfWidth: 80,
-    height: 178,
-    glowColor: 0xffa94d,
-    glowScale: 2.05,
-    glowOffsetY: -38,
-    shadowScaleX: 3.1,
-    shadowScaleY: 1.45,
-  },
-];
+import { Container, Graphics, Sprite, type Texture, TilingSprite } from 'pixi.js';
+import {
+  PROP_CELL_SIZE,
+  PROP_SPECS,
+  getPropAtCell,
+  type PropSpec,
+} from '../data/obstacles.ts';
 
 interface StreetProp {
   container: Container;
@@ -108,18 +16,42 @@ interface StreetProp {
   gy: number;
 }
 
+interface SakuraPetal {
+  gfx: Graphics;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  phase: number;
+  rotSpeed: number;
+  scale: number;
+}
+
+interface FireflyParticle {
+  sprite: Sprite;
+  baseX: number;
+  baseY: number;
+  phase: number;
+  speed: number;
+  radius: number;
+}
+
+const PETAL_COUNT = 26;
+const FIREFLY_COUNT = 18;
+
 /**
- * M6 Tuned Night-Market Floor:
- * - Muted dark slate cobblestone scaled to ~0.55x (fine-grained, zero visual glare)
- * - Reduced prop density (cellSize 480, sparser grid) so combat lanes stay spacious
- * - Y-sorted occlusion with automatic 0.45 alpha fade when Feiyin passes behind tall props
+ * M9 Living Night-Market Floor:
+ * - Deterministic shared prop placements synced with obstacle base colliders
+ * - Pooled drifting sakura petals + warm-gold / neon-cyan fireflies + lantern sway
  */
 export class NightMarketFloor {
   readonly floorLayer = new Container();
+  readonly ambientOverlayLayer = new Container();
   private readonly tiling: TilingSprite;
   private readonly textures: Record<string, Texture>;
   private readonly propPool: StreetProp[] = [];
-  private readonly cellSize = 480;
+  private readonly petals: SakuraPetal[] = [];
+  private readonly fireflies: FireflyParticle[] = [];
   private viewW = 1280;
   private viewH = 720;
 
@@ -139,6 +71,42 @@ export class NightMarketFloor {
       height,
     });
     this.floorLayer.addChild(this.tiling);
+
+    // Pooled Sakura petals (screen-space drift)
+    for (let i = 0; i < PETAL_COUNT; i++) {
+      const g = new Graphics();
+      g.ellipse(0, 0, 5.2, 2.7).fill({ color: i % 3 === 0 ? 0xffb3cf : 0xff7aa8, alpha: 0.85 });
+      this.ambientOverlayLayer.addChild(g);
+      this.petals.push({
+        gfx: g,
+        x: ((i * 173) % 1280),
+        y: ((i * 97) % 720),
+        vx: -24 - (i % 5) * 6,
+        vy: 28 + (i % 4) * 7,
+        phase: i * 0.7,
+        rotSpeed: (i % 2 === 0 ? 1 : -1) * (1.8 + (i % 4) * 0.4),
+        scale: 0.75 + (i % 4) * 0.18,
+      });
+    }
+
+    // Pooled Fireflies (screen-space soft additive drift)
+    const glowTex = atlasTextures['soft_glow'];
+    for (let i = 0; i < FIREFLY_COUNT; i++) {
+      const sp = new Sprite(glowTex);
+      sp.anchor.set(0.5);
+      sp.blendMode = 'add';
+      sp.tint = i % 3 === 0 ? 0x3df5ff : 0xffd36b;
+      sp.scale.set(0.16 + (i % 3) * 0.05);
+      this.ambientOverlayLayer.addChild(sp);
+      this.fireflies.push({
+        sprite: sp,
+        baseX: ((i * 211 + 60) % 1200) + 40,
+        baseY: ((i * 139 + 40) % 640) + 40,
+        phase: i * 1.15,
+        speed: 1.1 + (i % 4) * 0.35,
+        radius: 18 + (i % 4) * 8,
+      });
+    }
   }
 
   resize(width: number, height: number): void {
@@ -157,6 +125,7 @@ export class NightMarketFloor {
     heroX: number,
     heroY: number,
     enableOcclusionFade = true,
+    frameDt = 1 / 60,
   ): void {
     const offsetX = this.viewW * 0.5 - cameraX * zoom;
     const offsetY = this.viewH * 0.5 - cameraY * zoom;
@@ -166,45 +135,41 @@ export class NightMarketFloor {
 
     const halfWorldW = (this.viewW * 0.5) / zoom;
     const halfWorldH = (this.viewH * 0.5) / zoom;
-    const minCellX = Math.floor((cameraX - halfWorldW) / this.cellSize) - 1;
-    const maxCellX = Math.floor((cameraX + halfWorldW) / this.cellSize) + 1;
-    const minCellY = Math.floor((cameraY - halfWorldH) / this.cellSize) - 1;
-    const maxCellY = Math.floor((cameraY + halfWorldH) / this.cellSize) + 1;
+    const minCellX = Math.floor((cameraX - halfWorldW) / PROP_CELL_SIZE) - 1;
+    const maxCellX = Math.floor((cameraX + halfWorldW) / PROP_CELL_SIZE) + 1;
+    const minCellY = Math.floor((cameraY - halfWorldH) / PROP_CELL_SIZE) - 1;
+    const maxCellY = Math.floor((cameraY + halfWorldH) / PROP_CELL_SIZE) + 1;
 
     let propIdx = 0;
     for (let gy = minCellY; gy <= maxCellY; gy++) {
       for (let gx = minCellX; gx <= maxCellX; gx++) {
-        const spawnRoll = hash2d(gx, gy, 77);
-        const isStarterCell = Math.abs(gx) <= 1 && Math.abs(gy) <= 1 && (gx !== 0 || gy !== 0);
-        if (gx === 0 && gy === 0) continue;
-        if (isStarterCell && spawnRoll < 0.28) continue;
-        if (!isStarterCell && spawnRoll < 0.48) continue;
-
-        const ox = (hash2d(gx, gy, 101) - 0.5) * 160;
-        const oy = (hash2d(gx, gy, 202) - 0.5) * 160;
-        const wx = gx * this.cellSize + this.cellSize * 0.5 + ox;
-        const wy = gy * this.cellSize + this.cellSize * 0.5 + oy;
-
-        if (Math.hypot(wx, wy) < 200) continue;
+        const placement = getPropAtCell(gx, gy);
+        if (!placement) continue;
 
         const prop = this.acquireProp(propIdx++, ySortedActorLayer);
         prop.container.visible = true;
-        prop.container.position.set(wx, wy);
-        prop.container.zIndex = wy;
+        prop.container.position.set(placement.wx, placement.wy);
+        prop.container.zIndex = placement.wy;
 
         if (prop.gx !== gx || prop.gy !== gy) {
           prop.gx = gx;
           prop.gy = gy;
-          this.assignPropSpec(prop, gx, gy);
+          this.assignPropSpec(prop, placement.spec);
         }
 
         const occluded =
           enableOcclusionFade &&
-          wy > heroY &&
-          wy - heroY < prop.spec.height &&
-          Math.abs(heroX - wx) < prop.spec.halfWidth;
+          placement.wy > heroY &&
+          placement.wy - heroY < prop.spec.height &&
+          Math.abs(heroX - placement.wx) < prop.spec.halfWidth;
         const targetAlpha = occluded ? 0.45 : 1.0;
         prop.sprite.alpha += (targetAlpha - prop.sprite.alpha) * 0.2;
+
+        if (prop.spec.swayAmp > 0) {
+          prop.sprite.rotation = Math.sin(elapsedSec * 1.65 + gx * 1.3 + gy) * prop.spec.swayAmp;
+        } else {
+          prop.sprite.rotation = 0;
+        }
 
         if (prop.glow.visible) {
           const pulse = 0.62 + 0.14 * Math.sin(elapsedSec * 2.2 + gx * 1.7 + gy * 2.3);
@@ -215,6 +180,32 @@ export class NightMarketFloor {
 
     for (let i = propIdx; i < this.propPool.length; i++) {
       this.propPool[i]!.container.visible = false;
+    }
+
+    // Update drifting Sakura petals & glowing fireflies across viewport
+    const dt = Math.min(0.05, Math.max(0.001, frameDt));
+    for (let i = 0; i < this.petals.length; i++) {
+      const p = this.petals[i]!;
+      p.phase += dt * 2.2;
+      p.x += (p.vx + Math.sin(p.phase) * 14) * dt;
+      p.y += p.vy * dt;
+      if (p.x < -20) p.x += this.viewW + 40;
+      if (p.y > this.viewH + 20) {
+        p.y -= this.viewH + 40;
+        p.x = ((p.x + 170) % (this.viewW + 40)) - 20;
+      }
+      p.gfx.position.set(p.x, p.y);
+      p.gfx.rotation += p.rotSpeed * dt;
+      p.gfx.scale.set(p.scale, p.scale * (0.6 + 0.4 * Math.abs(Math.cos(p.phase))));
+    }
+
+    for (let i = 0; i < this.fireflies.length; i++) {
+      const f = this.fireflies[i]!;
+      f.phase += dt * f.speed;
+      const fx = ((f.baseX / 1280) * this.viewW + Math.cos(f.phase) * f.radius) % this.viewW;
+      const fy = ((f.baseY / 720) * this.viewH + Math.sin(f.phase * 1.3) * f.radius * 0.65) % this.viewH;
+      f.sprite.position.set(fx, fy);
+      f.sprite.alpha = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(f.phase * 2.4));
     }
   }
 
@@ -251,16 +242,7 @@ export class NightMarketFloor {
     return entry;
   }
 
-  private assignPropSpec(prop: StreetProp, gx: number, gy: number): void {
-    let specIdx = Math.floor(hash2d(gx, gy, 333) * PROP_SPECS.length);
-    if (gx === -1 && gy === -1) specIdx = 1;
-    else if (gx === 0 && gy === -1) specIdx = 0;
-    else if (gx === 1 && gy === -1) specIdx = 3;
-    else if (gx === -1 && gy === 0) specIdx = 4;
-    else if (gx === 1 && gy === 0) specIdx = 2;
-    else if (gx === 0 && gy === 1) specIdx = 5;
-
-    const spec = PROP_SPECS[specIdx % PROP_SPECS.length]!;
+  private assignPropSpec(prop: StreetProp, spec: PropSpec): void {
     prop.spec = spec;
     prop.sprite.texture = this.textures[spec.key]!;
     prop.sprite.scale.set(spec.scale);
@@ -280,5 +262,6 @@ export class NightMarketFloor {
   destroy(): void {
     this.tiling.destroy();
     this.floorLayer.destroy({ children: true });
+    this.ambientOverlayLayer.destroy({ children: true });
   }
 }

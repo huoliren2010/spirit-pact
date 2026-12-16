@@ -68,8 +68,14 @@ export function createChestState(): ChestState {
   };
 }
 
-export function spawnBossState(boss: BossSimState, heroX: number, heroY: number, angle = 0): void {
-  const spawnDist = 260;
+export function spawnBossState(
+  boss: BossSimState,
+  heroX: number,
+  heroY: number,
+  angle = 0,
+  hpOverride = BOSS_ONI.maxHp,
+): void {
+  const spawnDist = 360; // >= 340px safe arrival distance to prevent spawn-on-face kills
   boss.active = true;
   boss.spawned = true;
   boss.defeated = false;
@@ -79,12 +85,12 @@ export function spawnBossState(boss: BossSimState, heroX: number, heroY: number,
   boss.prevY = boss.y;
   boss.vx = 0;
   boss.vy = 0;
-  boss.maxHp = BOSS_ONI.maxHp;
-  boss.hp = BOSS_ONI.maxHp;
+  boss.maxHp = hpOverride;
+  boss.hp = hpOverride;
   boss.phase = 1;
   boss.aiState = 'chase';
   boss.stateTimer = 0;
-  boss.actionCooldown = 1.8;
+  boss.actionCooldown = 2.0;
   boss.skillIndex = 0;
   boss.flashTimer = 0;
   boss.foxHitCd = 0;

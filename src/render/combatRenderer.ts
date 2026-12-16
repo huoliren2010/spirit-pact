@@ -23,6 +23,7 @@ import {
   PROJ_BLADE,
   PROJ_BOSS_ORB,
   PROJ_TALISMAN,
+  TRAIL_NODES,
 } from '../sim/pools.ts';
 import type { WorldSimState } from '../sim/worldSim.ts';
 
@@ -97,6 +98,7 @@ export class CombatRenderer {
   private readonly levelUpRingSprite: Sprite;
   private readonly deathWhiteFlashGfx = new Graphics();
   private readonly synergyFxGfx = new Graphics();
+  private readonly additiveVfxGfx = new Graphics();
 
   private readonly bossShadow: Sprite;
   private readonly bossSprite: Sprite;
@@ -324,6 +326,8 @@ export class CombatRenderer {
 
     this.vfxLayer.addChild(this.pickupPulseGfx);
     this.vfxLayer.addChild(this.synergyFxGfx);
+    this.additiveVfxGfx.blendMode = 'add';
+    this.vfxLayer.addChild(this.additiveVfxGfx);
     this.vfxLayer.addChild(this.deathWhiteFlashGfx);
 
     for (let i = 0; i < 64; i++) {
@@ -394,10 +398,13 @@ export class CombatRenderer {
     const e = world.enemies;
     const count = e.activeCount;
     const hx = lerp(world.hero.prevX, world.hero.x, alpha);
+    const hy = lerp(world.hero.prevY, world.hero.y, alpha);
     const list = this.enemyLayer.particleChildren;
     const shadowList = this.shadowLayer.particleChildren;
     let visCount = 0;
     let eliteRingIdx = 0;
+    let threatRingsDrawn = 0;
+    const allowThreatRings = count < 350;
 
     for (let i = 0; i < count; i++) {
       const id = e.activeIds[i]!;
@@ -416,6 +423,18 @@ export class CombatRenderer {
       const pair = this.enemyPairs[kindIdx] ?? this.enemyPairs[0]!;
       const isFlash = e.flashTimer[id]! > 0;
       p.texture = isFlash ? pair.flash : pair.normal;
+
+      if (allowThreatRings && threatRingsDrawn < 10 && !isFlash) {
+        const dxH = rx - hx;
+        const dyH = ry - hy;
+        if (dxH * dxH + dyH * dyH < 11025) {
+          threatRingsDrawn++;
+          const pulse = 0.45 + 0.35 * Math.sin(world.elapsedSec * 22 + id);
+          this.slamTelegraphGfx
+            .circle(rx, ry - 4, e.radius[id]! + 11)
+            .stroke({ width: 2, color: 0xff4d6d, alpha: pulse });
+        }
+      }
 
       const isElite = e.isElite[id] === 1;
       const isMini = e.isMini[id] === 1;
@@ -467,8 +486,11 @@ export class CombatRenderer {
       }
 
       const enemyAlpha = e.alpha[id]!;
-      const tintRgb = isFlash ? 0xffffff : 0xffffff;
-      p.tint = packRgbaTint(tintRgb, enemyAlpha);
+      const nearThreatTint =
+        !isFlash && Math.hypot(rx - hx, ry - hy) < 105 && Math.sin(world.elapsedSec * 24 + id) > 0.35
+          ? 0xffb3c1
+          : 0xffffff;
+      p.tint = packRgbaTint(nearThreatTint, enemyAlpha);
 
       p.x = rx;
       p.y = ry + bobY;
@@ -499,18 +521,26 @@ export class CombatRenderer {
         const tx = e.targetX[id]!;
         const ty = e.targetY[id]!;
         this.slamTelegraphGfx
-          .circle(tx, ty, 24)
-          .fill({ color: 0xd8b4fe, alpha: 0.18 })
-          .stroke({ width: 2, color: 0xd8b4fe, alpha: 0.88 });
+          .circle(tx, ty, 26)
+          .fill({ color: 0xfb7185, alpha: 0.2 })
+          .stroke({ width: 2.4, color: 0xfb7185, alpha: 0.92 });
       }
 
       if (kindIdx === 6 && e.aiState[id] === 1) {
         this.slamTelegraphGfx
           .moveTo(rx, ry - 10)
           .lineTo(e.targetX[id]!, e.targetY[id]!)
-          .stroke({ width: 3.5, color: 0xfb7185, alpha: 0.72 })
-          .circle(e.targetX[id]!, e.targetY[id]!, 14)
-          .stroke({ width: 2, color: 0xffd36b, alpha: 0.8 });
+          .stroke({ width: 5, color: 0xff3d6e, alpha: 0.88 })
+          .circle(e.targetX[id]!, e.targetY[id]!, 16)
+          .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.9 });
+      }
+
+      if (kindIdx === 4 && e.aiState[id] === 1) {
+        const pulseR = 78;
+        this.slamTelegraphGfx
+          .circle(rx, ry, pulseR)
+          .fill({ color: 0xff3d6e, alpha: 0.14 })
+          .stroke({ width: 2.6, color: 0xff3d6e, alpha: 0.85 });
       }
     }
 
@@ -719,41 +749,290 @@ export class CombatRenderer {
     this.projectileLayer.update();
 
     this.synergyFxGfx.clear();
-    if (world.weapons.w_kitsune_ring > 0 && world.evolutions.w_kitsune_ring === 'evo_kitsune_nine') {
-      const stats = computeWeaponStats(
-        'w_kitsune_ring',
-        world.weapons.w_kitsune_ring,
+    this.additiveVfxGfx.clear();
+
+    const maxAdditiveProj = world.enemies.activeCount >= 350 ? 10 : 48;
+    let additiveProjDrawn = 0;
+
+    // 1. Additive multi-node trails for Talisman & Boomerang Blade & Tempest Dash Slash
+    for (let i = 0; i < pPool.activeCount; i++) {
+      if (additiveProjDrawn >= maxAdditiveProj) break;
+      const id = pPool.activeIds[i]!;
+      const kind = pPool.kind[id]!;
+      if (kind !== PROJ_TALISMAN && kind !== PROJ_BLADE) continue;
+      const rx = lerp(pPool.prevX[id]!, pPool.x[id]!, alpha);
+      const ry = lerp(pPool.prevY[id]!, pPool.y[id]!, alpha);
+      if (rx < minX || rx > maxX || ry < minY || ry > maxY) continue;
+      additiveProjDrawn++;
+
+      const lv = clamp(pPool.level[id]!, 1, 5);
+      const evoTag = pPool.evoTag[id]!;
+      const tCount = pPool.trailCount[id]!;
+      const tHead = pPool.trailHead[id]!;
+      const baseOff = id * TRAIL_NODES;
+
+      if (kind === PROJ_TALISMAN) {
+        const trailColor =
+          evoTag === 1
+            ? 0x3df5ff
+            : evoTag === 2
+              ? 0xe879f9
+              : lv >= 5
+                ? 0x7df9ff
+                : lv >= 3
+                  ? 0xffd36b
+                  : 0xff4d6d;
+        const baseW = evoTag === 2 ? 7.5 : evoTag === 1 ? 4.4 : 2.2 + (lv - 1) * 0.7;
+
+        // Outer additive glow halo around talisman head (capped alpha to prevent white-out)
+        this.additiveVfxGfx
+          .circle(rx, ry, evoTag === 2 ? 16 : 9 + lv * 1.2)
+          .fill({ color: trailColor, alpha: evoTag > 0 ? 0.18 : 0.13 });
+
+        if (tCount >= 2) {
+          let prevTx = rx;
+          let prevTy = ry;
+          for (let n = 0; n < tCount; n++) {
+            const slot = (tHead - 1 - n + TRAIL_NODES) % TRAIL_NODES;
+            const nx = pPool.trailX[baseOff + slot]!;
+            const ny = pPool.trailY[baseOff + slot]!;
+            const frac = 1 - n / TRAIL_NODES;
+            this.additiveVfxGfx
+              .moveTo(prevTx, prevTy)
+              .lineTo(nx, ny)
+              .stroke({ width: Math.max(1.2, baseW * frac), color: trailColor, alpha: 0.68 * frac });
+            if (evoTag === 2) {
+              this.additiveVfxGfx
+                .moveTo(prevTx, prevTy)
+                .lineTo(nx, ny)
+                .stroke({ width: Math.max(0.8, 2.5 * frac), color: 0xffe875, alpha: 0.82 * frac });
+            }
+            prevTx = nx;
+            prevTy = ny;
+          }
+        }
+      } else {
+        // Boomerang Blade & Tempest Dash Slash curved crescent trails
+        const bladeColor = evoTag === 3 ? 0xffd36b : 0x3df5ff;
+        const spin = pPool.spin[id]!;
+        if (evoTag === 3) {
+          // Large crossing gold-crimson X-slashes along dash path
+          this.additiveVfxGfx
+            .circle(rx, ry, 28)
+            .fill({ color: 0xff4d6d, alpha: 0.22 })
+            .arc(rx, ry, 30, spin - 1.1, spin + 1.1)
+            .stroke({ width: 5.5, color: 0xffd36b, alpha: 0.86 })
+            .arc(rx, ry, 24, spin + Math.PI - 0.9, spin + Math.PI + 0.9)
+            .stroke({ width: 3.5, color: 0xff4d6d, alpha: 0.78 });
+        } else {
+          this.additiveVfxGfx
+            .circle(rx, ry, 18 + lv * 2)
+            .stroke({ width: 1.8, color: bladeColor, alpha: 0.35 })
+            .arc(rx, ry, 18 + lv * 2, spin - 1.25, spin + 0.45)
+            .stroke({ width: 4.5 + lv * 0.6, color: bladeColor, alpha: 0.72 });
+          if (tCount >= 2) {
+            let prevTx = rx;
+            let prevTy = ry;
+            for (let n = 0; n < Math.min(tCount, 6); n++) {
+              const slot = (tHead - 1 - n + TRAIL_NODES) % TRAIL_NODES;
+              const nx = pPool.trailX[baseOff + slot]!;
+              const ny = pPool.trailY[baseOff + slot]!;
+              const frac = 1 - n / 6;
+              this.additiveVfxGfx
+                .moveTo(prevTx, prevTy)
+                .lineTo(nx, ny)
+                .stroke({ width: (4.2 + lv * 0.5) * frac, color: 0xe0f2fe, alpha: 0.48 * frac });
+              prevTx = nx;
+              prevTy = ny;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Permanent Wind Blade Ring dual rotating gale rings + sweeping crescent sword-qi
+    if (world.weapons.w_blade > 0 && world.evolutions.w_blade === 'evo_blade_ring') {
+      const bStats = computeWeaponStats(
+        'w_blade',
+        world.weapons.w_blade,
         world.passives,
-        'evo_kitsune_nine',
+        'evo_blade_ring',
       );
+      const r = bStats.speedOrRadius;
+      this.additiveVfxGfx
+        .circle(hx, hy, r)
+        .stroke({ width: 2.5, color: 0x3df5ff, alpha: 0.36 })
+        .circle(hx, hy, r * 0.86)
+        .stroke({ width: 1.6, color: 0xbae6fd, alpha: 0.25 });
+      const count = Math.min(bStats.count, this.bladeRingPool.length);
+      for (let k = 0; k < count; k++) {
+        const ang = world.bladeRingAngle + (k / count) * Math.PI * 2;
+        this.additiveVfxGfx
+          .arc(hx, hy, r, ang - 0.85, ang + 0.12)
+          .stroke({ width: 10, color: 0x22d3ee, alpha: 0.55 })
+          .arc(hx, hy, r + 2, ang - 0.65, ang + 0.12)
+          .stroke({ width: 3.5, color: 0xe0f2fe, alpha: 0.88 });
+      }
+    }
+
+    // 3. Foxfire additive glow & orbiting ember sparks (vivid color, no white-out)
+    if (foxLv > 0) {
+      const evoFox = world.evolutions.w_kitsune_ring;
+      const stats = computeWeaponStats('w_kitsune_ring', foxLv, world.passives, evoFox);
       const count = Math.min(stats.count, this.foxfirePool.length);
       const r = stats.speedOrRadius * 1.15;
-      this.synergyFxGfx.circle(hx, hy, r).stroke({ width: 2.5, color: 0xff4d6d, alpha: 0.42 });
+      const glowColor =
+        evoFox === 'evo_kitsune_nine'
+          ? 0xff4d6d
+          : evoFox === 'evo_kitsune_thunder'
+            ? 0xc084fc
+            : 0xff8c24;
+      if (evoFox === 'evo_kitsune_nine') {
+        this.additiveVfxGfx
+          .circle(hx, hy, r)
+          .stroke({ width: 3.2, color: 0xff4d6d, alpha: 0.45 })
+          .circle(hx, hy, r * 0.94)
+          .stroke({ width: 1.5, color: 0xffd36b, alpha: 0.36 });
+      }
       for (let k = 0; k < count; k++) {
         const ang = world.foxfireAngle + (k / count) * Math.PI * 2;
         const fx = hx + Math.cos(ang) * r;
         const fy = hy + Math.sin(ang) * r;
-        this.synergyFxGfx
-          .circle(fx, fy, 20)
-          .fill({ color: 0xff3d6e, alpha: 0.34 })
-          .circle(fx, fy, 11)
-          .fill({ color: 0xff9eb5, alpha: 0.52 });
+        const orbR = evoFox === 'evo_kitsune_nine' ? 18 : 12;
+        this.additiveVfxGfx
+          .circle(fx, fy, orbR)
+          .fill({ color: glowColor, alpha: 0.22 })
+          .circle(fx, fy, orbR * 0.5)
+          .fill({ color: 0xffd36b, alpha: 0.24 });
+        // 3 trailing ember sparks along orbit arc
+        for (let s = 1; s <= 3; s++) {
+          const sa = ang - s * 0.16;
+          const sx = hx + Math.cos(sa) * r;
+          const sy = hy + Math.sin(sa) * r;
+          this.additiveVfxGfx
+            .circle(sx, sy, (4 - s) * 1.4)
+            .fill({ color: glowColor, alpha: (4 - s) * 0.13 });
+        }
       }
     }
-    // Chain lightning arcs (Thunder Kitsune)
+
+    // 4. Thunder Kitsune dual-layer jagged forked lightning chains
     for (const arc of world.chainLightningArcs) {
       const a = clamp(arc.life / 0.14, 0, 1);
-      const mx = (arc.x1 + arc.x2) * 0.5 + (arc.y2 - arc.y1) * 0.15;
-      const my = (arc.y1 + arc.y2) * 0.5 - (arc.x2 - arc.x1) * 0.15;
+      const dx = arc.x2 - arc.x1;
+      const dy = arc.y2 - arc.y1;
+      const px = -dy * 0.16;
+      const py = dx * 0.16;
+      const p1x = arc.x1 + dx * 0.25 + px;
+      const p1y = arc.y1 + dy * 0.25 + py;
+      const p2x = arc.x1 + dx * 0.52 - px * 0.9;
+      const p2y = arc.y1 + dy * 0.52 - py * 0.9;
+      const p3x = arc.x1 + dx * 0.78 + px * 0.65;
+      const p3y = arc.y1 + dy * 0.78 + py * 0.65;
+      const branchX = p2x + px * 1.3;
+      const branchY = p2y + py * 1.3;
+
+      this.additiveVfxGfx
+        .moveTo(arc.x1, arc.y1)
+        .lineTo(p1x, p1y)
+        .lineTo(p2x, p2y)
+        .lineTo(p3x, p3y)
+        .lineTo(arc.x2, arc.y2)
+        .stroke({ width: 8, color: 0xc084fc, alpha: a * 0.78 })
+        .moveTo(p2x, p2y)
+        .lineTo(branchX, branchY)
+        .stroke({ width: 4.5, color: 0xc084fc, alpha: a * 0.65 })
+        .moveTo(arc.x1, arc.y1)
+        .lineTo(p1x, p1y)
+        .lineTo(p2x, p2y)
+        .lineTo(p3x, p3y)
+        .lineTo(arc.x2, arc.y2)
+        .stroke({ width: 2.5, color: 0xffffff, alpha: a })
+        .circle(arc.x2, arc.y2, 18 * (1.2 - a * 0.4))
+        .stroke({ width: 2.5, color: 0xe9d5ff, alpha: a * 0.85 });
+    }
+
+    // 5. Bagua Rune Bursts (千符雨 / 破魔符 impacts)
+    for (const bg of world.baguaBursts) {
+      const bt = 1 - clamp(bg.life / bg.maxLife, 0, 1);
+      const ba = 1 - bt;
+      const br = 18 + bt * 38;
+      this.additiveVfxGfx.circle(bg.x, bg.y, br).stroke({ width: 3, color: bg.color, alpha: ba * 0.85 });
+      for (let k = 0; k < 8; k++) {
+        const ang = bt * 2.2 + (k / 8) * Math.PI * 2;
+        const na = bt * 2.2 + ((k + 1) / 8) * Math.PI * 2;
+        this.additiveVfxGfx
+          .moveTo(bg.x + Math.cos(ang) * br * 0.75, bg.y + Math.sin(ang) * br * 0.75)
+          .lineTo(bg.x + Math.cos(na) * br * 0.75, bg.y + Math.sin(na) * br * 0.75)
+          .stroke({ width: 2, color: 0xffd36b, alpha: ba * 0.75 });
+      }
+    }
+
+    // 6. Ultimate ("百鬼祓除"): Giant rotating Crimson-Gold/Indigo Yin-Yang Taijitu + Bagua + 8 Vertical Light Pillars
+    if (world.ultAnimTimer > 0) {
+      const ut = 1 - clamp(world.ultAnimTimer / 1.05, 0, 1);
+      const ua = clamp(world.ultAnimTimer / 0.45, 0, 1);
+      const ux = world.ultOriginX;
+      const uy = world.ultOriginY;
+      const radius = 155 + Math.sin(Math.min(1, ut * 2.2) * Math.PI * 0.5) * 95;
+      const spin = ut * Math.PI * 1.4;
+
+      // Crisp normal-blend Taijitu Yin-Yang emblem (dark indigo vs crimson-gold halves, clear S-curve & opposing eyes)
+      const yyR = 82;
+      const cSpin = Math.cos(spin);
+      const sSpin = Math.sin(spin);
       this.synergyFxGfx
-        .moveTo(arc.x1, arc.y1)
-        .lineTo(mx, my)
-        .lineTo(arc.x2, arc.y2)
-        .stroke({ width: 3.5, color: 0xc084fc, alpha: a * 0.9 })
-        .moveTo(arc.x1, arc.y1)
-        .lineTo(mx, my)
-        .lineTo(arc.x2, arc.y2)
-        .stroke({ width: 1.5, color: 0xffffff, alpha: a });
+        .circle(ux, uy, radius)
+        .fill({ color: 0x09061a, alpha: ua * 0.28 })
+        .circle(ux, uy, yyR)
+        .fill({ color: 0x0f172a, alpha: ua * 0.72 })
+        .arc(ux, uy, yyR, spin, spin + Math.PI)
+        .fill({ color: 0xb91c1c, alpha: ua * 0.72 })
+        .circle(ux + cSpin * (yyR * 0.5), uy + sSpin * (yyR * 0.5), yyR * 0.5)
+        .fill({ color: 0xb91c1c, alpha: ua * 0.72 })
+        .circle(ux - cSpin * (yyR * 0.5), uy - sSpin * (yyR * 0.5), yyR * 0.5)
+        .fill({ color: 0x0f172a, alpha: ua * 0.78 })
+        .circle(ux + cSpin * (yyR * 0.5), uy + sSpin * (yyR * 0.5), 11)
+        .fill({ color: 0x3df5ff, alpha: ua * 0.95 })
+        .circle(ux - cSpin * (yyR * 0.5), uy - sSpin * (yyR * 0.5), 11)
+        .fill({ color: 0xffd36b, alpha: ua * 0.95 })
+        .circle(ux, uy, yyR)
+        .stroke({ width: 3.5, color: 0xffd36b, alpha: ua * 0.9 });
+
+      // Rotating outer Bagua octagon & gold/cyan boundary rings
+      this.additiveVfxGfx
+        .circle(ux, uy, radius)
+        .stroke({ width: 4.5, color: 0xffd36b, alpha: ua * 0.85 })
+        .circle(ux, uy, radius * 0.86)
+        .stroke({ width: 2.5, color: 0x3df5ff, alpha: ua * 0.75 });
+      for (let k = 0; k < 8; k++) {
+        const a0 = spin + (k / 8) * Math.PI * 2;
+        const a1 = spin + ((k + 1) / 8) * Math.PI * 2;
+        this.additiveVfxGfx
+          .moveTo(ux + Math.cos(a0) * radius * 0.93, uy + Math.sin(a0) * radius * 0.93)
+          .lineTo(ux + Math.cos(a1) * radius * 0.93, uy + Math.sin(a1) * radius * 0.93)
+          .stroke({ width: 2.5, color: 0xffd36b, alpha: ua * 0.75 });
+      }
+
+      // 8 skyward vertical light pillars rising from perimeter anchor rings (bounded inside arena, never clipping HUD)
+      const pillarCount = 8;
+      const pillarH = 115 + 32 * Math.sin(Math.min(1, ut * 2.5) * Math.PI * 0.5);
+      for (let p = 0; p < pillarCount; p++) {
+        const ang = spin * 0.35 + (p / pillarCount) * Math.PI * 2;
+        const px = ux + Math.cos(ang) * radius * 0.92;
+        const py = uy + Math.sin(ang) * radius * 0.66;
+        const col = p % 2 === 0 ? 0xffd36b : 0x3df5ff;
+        this.additiveVfxGfx
+          .ellipse(px, py, 16, 7)
+          .fill({ color: col, alpha: ua * 0.38 })
+          .stroke({ width: 2, color: 0xffffff, alpha: ua * 0.72 })
+          .moveTo(px, py)
+          .lineTo(px, py - pillarH)
+          .stroke({ width: 14 * ua, color: col, alpha: ua * 0.28 })
+          .moveTo(px, py)
+          .lineTo(px, py - pillarH)
+          .stroke({ width: 4 * ua, color: 0xffffff, alpha: ua * 0.68 });
+      }
     }
     // Wind-Thunder Vortex pulse
     if (world.vortexPulseTimer > 0) {
@@ -785,6 +1064,26 @@ export class CombatRenderer {
         .fill({ color: 0xbae6fd, alpha: ca * 0.85 })
         .ellipse(cl.x - f * 15, cl.y - 76, 7, 14)
         .fill({ color: 0x3df5ff, alpha: ca * 0.72 });
+    }
+
+    // Perfect Dodge cyan-gold spacetime ripple + Feiyin burst halo
+    if (world.bulletTimeRemaining > 0) {
+      const progress = clamp(1 - world.bulletTimeRemaining / 0.6, 0, 1);
+      const fade = clamp(world.bulletTimeRemaining / 0.35, 0, 1);
+      const ox = world.perfectDodgeOriginX;
+      const oy = world.perfectDodgeOriginY - 20;
+      const r1 = 26 + progress * 195;
+      const r2 = 14 + progress * 125;
+      this.synergyFxGfx
+        .circle(ox, oy, r1)
+        .stroke({ width: 5, color: 0x3df5ff, alpha: fade * 0.88 })
+        .circle(ox, oy, r1 * 0.92)
+        .stroke({ width: 2.5, color: 0xffd36b, alpha: fade * 0.9 })
+        .circle(ox, oy, r2)
+        .stroke({ width: 3.5, color: 0xffffff, alpha: fade * 0.72 })
+        .circle(hx, hy - 14, 46 + Math.sin(progress * 16) * 4)
+        .fill({ color: 0x3df5ff, alpha: fade * 0.22 })
+        .stroke({ width: 3, color: 0x3df5ff, alpha: fade * 0.95 });
     }
   }
 
@@ -901,6 +1200,22 @@ export class CombatRenderer {
   }
 
   private renderBossAndChest(world: WorldSimState, alpha: number): void {
+    // Persistent 4-second burning crimson-gold fire rings left by Boss slams
+    for (let i = 0; i < world.bossFireZones.length; i++) {
+      const fz = world.bossFireZones[i]!;
+      const fade = clamp(fz.life / Math.min(0.8, fz.maxLife), 0, 1);
+      const pulse = 0.94 + Math.sin(world.elapsedSec * 9 + i * 1.7) * 0.06;
+      this.slamTelegraphGfx
+        .circle(fz.x, fz.y, fz.radius * pulse)
+        .fill({ color: 0xff3d6e, alpha: 0.14 * fade })
+        .stroke({ width: 4, color: 0xff6b2b, alpha: 0.78 * fade });
+      this.additiveVfxGfx
+        .circle(fz.x, fz.y, fz.radius * pulse * 0.88)
+        .stroke({ width: 5, color: 0xff8c24, alpha: 0.55 * fade })
+        .circle(fz.x, fz.y, fz.radius * pulse * 0.98)
+        .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.68 * fade });
+    }
+
     if (world.boss.active && world.boss.aiState === 'slam_windup') {
       const progress = clamp(1 - world.boss.stateTimer / 1.05, 0.1, 1);
       this.slamTelegraphGfx

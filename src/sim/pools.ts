@@ -62,6 +62,7 @@ export class EnemyPool {
   readonly alpha = new Float32Array(MAX_ENEMIES);
   readonly targetX = new Float32Array(MAX_ENEMIES);
   readonly targetY = new Float32Array(MAX_ENEMIES);
+  readonly eliteRingCd = new Float32Array(MAX_ENEMIES);
 
   readonly activeIds = new Int32Array(MAX_ENEMIES);
   private readonly slotToActivePos = new Int32Array(MAX_ENEMIES);
@@ -108,6 +109,8 @@ export class EnemyPool {
   }
 }
 
+export const TRAIL_NODES = 7;
+
 export class ProjectilePool {
   readonly capacity = MAX_PROJECTILES;
   readonly active = new Uint8Array(MAX_PROJECTILES);
@@ -130,6 +133,10 @@ export class ProjectilePool {
   readonly spin = new Float32Array(MAX_PROJECTILES);
   readonly boomerangReturning = new Uint8Array(MAX_PROJECTILES);
   readonly evoTag = new Uint8Array(MAX_PROJECTILES); // 0=normal, 1=rain, 2=pierce, 3=gale_slash
+  readonly trailX = new Float32Array(MAX_PROJECTILES * TRAIL_NODES);
+  readonly trailY = new Float32Array(MAX_PROJECTILES * TRAIL_NODES);
+  readonly trailHead = new Uint8Array(MAX_PROJECTILES);
+  readonly trailCount = new Uint8Array(MAX_PROJECTILES);
 
   readonly activeIds = new Int32Array(MAX_PROJECTILES);
   private readonly slotToActivePos = new Int32Array(MAX_PROJECTILES);

@@ -198,37 +198,42 @@ export const SYNERGIES: Record<SynergyId, SynergyDefinition> = {
   },
 };
 
+export const PASSIVE_SPIRIT_DMG_PCT = 18;
+export const PASSIVE_HASTE_SPD_PCT = 12;
+export const PASSIVE_MAGATAMA_RADIUS_PCT = 35;
+export const PASSIVE_BELL_CD_PCT = 10;
+
 export const PASSIVES: Record<PassiveId, PassiveDefinition> = {
   p_spirit: {
     id: 'p_spirit',
     name: '聚灵符',
     nameEn: 'Spirit Charm',
-    description: '全武器伤害 +14%（可与急行脚绊触发「残影追击」）',
-    descriptionEn: '+14% all weapon damage (synergizes w/ Swift Tabi).',
+    description: `全武器伤害 +${PASSIVE_SPIRIT_DMG_PCT}%（可与急行脚绊触发「残影追击」）`,
+    descriptionEn: `+${PASSIVE_SPIRIT_DMG_PCT}% all weapon damage (synergizes w/ Swift Tabi).`,
     maxLevel: 5,
   },
   p_haste: {
     id: 'p_haste',
     name: '急行脚绊',
     nameEn: 'Swift Tabi',
-    description: '移动速度 +12%（可与聚灵符触发「残影追击」）',
-    descriptionEn: '+12% move speed (synergizes w/ Spirit Charm).',
+    description: `移动速度 +${PASSIVE_HASTE_SPD_PCT}%（可与聚灵符触发「残影追击」）`,
+    descriptionEn: `+${PASSIVE_HASTE_SPD_PCT}% move speed (synergizes w/ Spirit Charm).`,
     maxLevel: 5,
   },
   p_magatama: {
     id: 'p_magatama',
     name: '招财勾玉',
     nameEn: 'Fortune Magatama',
-    description: '经验磁吸范围 +35%（可与巫女银铃触发「灵力回流」）',
-    descriptionEn: '+35% pickup radius (synergizes w/ Shrine Bell).',
+    description: `经验磁吸范围 +${PASSIVE_MAGATAMA_RADIUS_PCT}%（可与巫女银铃触发「灵力回流」）`,
+    descriptionEn: `+${PASSIVE_MAGATAMA_RADIUS_PCT}% pickup radius (synergizes w/ Shrine Bell).`,
     maxLevel: 5,
   },
   p_bell: {
     id: 'p_bell',
     name: '巫女银铃',
     nameEn: 'Shrine Bell',
-    description: '全武器攻击冷却缩短 10%（可与招财勾玉触发「灵力回流」）',
-    descriptionEn: '-10% weapon cooldown (synergizes w/ Magatama).',
+    description: `全武器攻击冷却缩短 ${PASSIVE_BELL_CD_PCT}%（可与招财勾玉触发「灵力回流」）`,
+    descriptionEn: `-${PASSIVE_BELL_CD_PCT}% weapon cooldown (synergizes w/ Magatama).`,
     maxLevel: 5,
   },
   p_fan: {
@@ -291,8 +296,8 @@ export function computeWeaponStats(
 ): ComputedWeaponStats {
   const def = WEAPONS[id];
   const lv = Math.max(1, Math.min(def.maxLevel, level));
-  const dmgMult = 1 + passives.p_spirit * 0.18;
-  const cdMult = Math.max(0.45, 1 - passives.p_bell * 0.095);
+  const dmgMult = 1 + passives.p_spirit * (PASSIVE_SPIRIT_DMG_PCT / 100);
+  const cdMult = Math.max(0.45, 1 - passives.p_bell * (PASSIVE_BELL_CD_PCT / 100));
   const bonusCount = passives.p_fan;
 
   let extraCount = 0;

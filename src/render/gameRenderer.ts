@@ -1,4 +1,4 @@
-import { CanvasSource, ColorMatrixFilter, Container, Sprite, Texture } from 'pixi.js';
+import { CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { lerp } from '../sim/math.ts';
 import type { WorldSimState } from '../sim/worldSim.ts';
 import { SmoothCamera } from './camera.ts';
@@ -47,8 +47,7 @@ export class GameRenderer {
   private readonly heroPuppet: HeroPuppet;
   private readonly vignetteTex: Texture;
   private readonly vignetteSprite: Sprite;
-  private readonly bulletTimeFilter = new ColorMatrixFilter();
-  private bulletTimeFilterActive = false;
+  private readonly perfectDodgeEdgeGfx = new Graphics();
   private ambientTime = 0;
   private readonly zoomMultiplier: number;
   readonly camera = new SmoothCamera(11);
@@ -90,12 +89,14 @@ export class GameRenderer {
     this.worldContainer.addChild(this.combat.vfxLayer);
     this.worldContainer.addChild(this.combat.shardLayer);
     this.worldContainer.addChild(this.combat.textLayer);
+    this.pixi.app.stage.addChild(this.floor.ambientOverlayLayer);
 
     this.vignetteTex = bakeVignetteTexture();
     this.vignetteSprite = new Sprite(this.vignetteTex);
     this.vignetteSprite.width = width;
     this.vignetteSprite.height = height;
     this.pixi.app.stage.addChild(this.vignetteSprite);
+    this.pixi.app.stage.addChild(this.perfectDodgeEdgeGfx);
 
     this.camera.snap(world.hero.x, world.hero.y);
     this.pixi.onResize((metrics) => this.handleResize(metrics));
@@ -139,7 +140,11 @@ export class GameRenderer {
       camX,
       camY,
       false,
+      frameDt,
     );
+    this.perfectDodgeEdgeGfx.clear();
+    this.vignetteSprite.tint = 0xffffff;
+    this.vignetteSprite.alpha = 0.85;
   }
 
   render(world: WorldSimState, alpha: number, frameDt: number, shakeScale = 1): void {
@@ -162,16 +167,28 @@ export class GameRenderer {
       height * 0.5 - camY * this.zoom,
     );
 
+    this.perfectDodgeEdgeGfx.clear();
     if (world.bulletTimeRemaining > 0) {
-      const hue = 155 + Math.sin(world.bulletTimeRemaining * 18) * 35;
-      this.bulletTimeFilter.hue(hue, false);
-      if (!this.bulletTimeFilterActive) {
-        this.pixi.app.stage.filters = [this.bulletTimeFilter];
-        this.bulletTimeFilterActive = true;
-      }
-    } else if (this.bulletTimeFilterActive) {
-      this.pixi.app.stage.filters = null;
-      this.bulletTimeFilterActive = false;
+      const btRatio = Math.min(1, world.bulletTimeRemaining / 0.6);
+      this.vignetteSprite.tint = 0x38bdf8;
+      this.vignetteSprite.alpha = 0.96;
+      this.perfectDodgeEdgeGfx
+        .rect(6, 6, Math.max(20, width - 12), Math.max(20, height - 12))
+        .stroke({ width: 6, color: 0x3df5ff, alpha: 0.45 * btRatio })
+        .rect(14, 14, Math.max(16, width - 28), Math.max(16, height - 28))
+        .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.55 * btRatio });
+    } else if (world.ultAnimTimer > 0) {
+      const utRatio = Math.min(1, world.ultAnimTimer / 0.8);
+      this.vignetteSprite.tint = 0xff3d6e;
+      this.vignetteSprite.alpha = 0.92;
+      this.perfectDodgeEdgeGfx
+        .rect(8, 8, Math.max(20, width - 16), Math.max(20, height - 16))
+        .stroke({ width: 8, color: 0xffd36b, alpha: 0.42 * utRatio })
+        .rect(18, 18, Math.max(16, width - 36), Math.max(16, height - 36))
+        .stroke({ width: 3, color: 0x3df5ff, alpha: 0.5 * utRatio });
+    } else {
+      this.vignetteSprite.tint = 0xffffff;
+      this.vignetteSprite.alpha = 0.85;
     }
 
     if (world.pendingFx.length > 0) {
@@ -195,6 +212,7 @@ export class GameRenderer {
       heroX,
       heroY,
       true,
+      frameDt,
     );
     this.combat.render(world, alpha, camX, camY, viewHalfW, viewHalfH);
     this.heroPuppet.update(world.hero, alpha, frameDt);
@@ -206,6 +224,7 @@ export class GameRenderer {
     this.combat.destroy();
     this.heroPuppet.destroy();
     this.floor.destroy();
+    this.perfectDodgeEdgeGfx.destroy();
     this.vignetteSprite.destroy();
     this.vignetteTex.destroy(true);
     this.worldContainer.destroy({ children: true });

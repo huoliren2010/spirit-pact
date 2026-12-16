@@ -4,6 +4,7 @@ import { HEROES, type HeroId } from '../data/heroes.ts';
 import { I18N, type Translations } from '../data/i18n.ts';
 import {
   SHOP_ITEMS,
+  computeStardustEarned,
   getShopItemCost,
   type Language,
   type SaveData,
@@ -36,6 +37,7 @@ export interface HudCallbacks {
   onToggleMute: () => void;
   onToggleLanguage: () => void;
   onCycleShakeScale: () => void;
+  onToggleDifficulty: () => void;
   onTogglePause: () => void;
   onSelectUpgrade: (index: number) => void;
   onClaimChest: () => void;
@@ -61,11 +63,13 @@ export class HudAndInputController {
   private readonly bossIntroBanner: HTMLElement;
   private readonly bossIntroTitleEl: HTMLElement;
   private readonly bossIntroSubEl: HTMLElement;
+  private readonly perfectDodgeBanner: HTMLElement;
   private readonly bossBarWrap: HTMLElement;
   private readonly bossBarName: HTMLElement;
   private readonly bossBarPhase: HTMLElement;
   private readonly bossBarFill: HTMLElement;
   private readonly levelPillEl: HTMLElement;
+  private readonly diffPillEl: HTMLElement;
   private readonly invulnTag: HTMLElement;
   private readonly hpFillEl: HTMLElement;
   private readonly hpTextEl: HTMLElement;
@@ -103,6 +107,10 @@ export class HudAndInputController {
 
   private gestureUnlocked = false;
   private readonly isTouchPrimary: boolean;
+  private readonly debugMode: boolean;
+  private touchHintDismissed = false;
+  private touchHintTimer = 5.0;
+  private readonly touchDragHintEl: HTMLElement;
   private lastPhase: GamePhase = 'playing';
   private toastTimer = 0;
 
@@ -138,6 +146,9 @@ export class HudAndInputController {
       typeof window !== 'undefined' &&
       (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
         (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+    this.debugMode =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('debug') === '1';
 
     this.root.innerHTML = `
       <div class="screen-overlay" id="screen-title"></div>
@@ -175,6 +186,7 @@ export class HudAndInputController {
                   <div class="hud-title-row">
                     <span class="hud-hero-name" id="hud-hero-name">绯音</span>
                     <span class="hud-level-pill" id="hud-level">Lv.1</span>
+                    <span class="hud-diff-pill" id="hud-diff-pill">普通</span>
                     <span class="hud-invuln-tag" id="invuln-tag">无敌 0.25s</span>
                   </div>
                   <div class="hp-bar-track">
@@ -189,7 +201,7 @@ export class HudAndInputController {
             <div class="hud-right-col">
               <div class="hud-stats-box">
                 <div class="hud-timer" id="hud-timer">00:00</div>
-                <div class="hud-telemetry" id="hud-telemetry">击杀 0 · 0</div>
+                <div class="hud-telemetry" id="hud-telemetry">击杀妖魔 0 · 星尘 0</div>
               </div>
               <div class="hud-top-buttons">
                 <button type="button" class="hud-icon-btn" id="hud-mute-btn">🔊</button>
@@ -199,6 +211,13 @@ export class HudAndInputController {
           </div>
           <div class="hud-toast" id="hud-toast"></div>
         </div>
+
+        <div class="touch-drag-hint ${this.isTouchPrimary ? '' : 'hidden'}" id="touch-drag-hint">
+          <div class="touch-drag-ring"></div>
+          <span id="touch-drag-hint-text">拖动任意处移动</span>
+        </div>
+
+        <div class="perfect-dodge-banner hidden" id="perfect-dodge-banner">完美闪避！</div>
 
         <div class="boss-intro-banner hidden" id="boss-intro-banner">
           <div class="boss-intro-seal">鬼</div>
@@ -314,11 +333,13 @@ export class HudAndInputController {
     this.bossIntroBanner = this.requireEl('#boss-intro-banner');
     this.bossIntroTitleEl = this.requireEl('#boss-intro-title');
     this.bossIntroSubEl = this.requireEl('#boss-intro-sub');
+    this.perfectDodgeBanner = this.requireEl('#perfect-dodge-banner');
     this.bossBarWrap = this.requireEl('#boss-bar-wrap');
     this.bossBarName = this.requireEl('#boss-bar-name');
     this.bossBarPhase = this.requireEl('#boss-bar-phase');
     this.bossBarFill = this.requireEl('#boss-bar-fill');
     this.levelPillEl = this.requireEl('#hud-level');
+    this.diffPillEl = this.requireEl('#hud-diff-pill');
     this.invulnTag = this.requireEl('#invuln-tag');
     this.hpFillEl = this.requireEl('#hp-bar-fill');
     this.hpTextEl = this.requireEl('#hp-bar-text');
@@ -326,6 +347,7 @@ export class HudAndInputController {
     this.timerEl = this.requireEl('#hud-timer');
     this.telemetryEl = this.requireEl('#hud-telemetry');
     this.toastEl = this.requireEl('#hud-toast');
+    this.touchDragHintEl = this.requireEl('#touch-drag-hint');
     this.ultBtn = this.requireEl('#ult-btn') as HTMLButtonElement;
     this.ultSubEl = this.requireEl('#ult-sub');
     this.dashBtn = this.requireEl('#dash-btn') as HTMLButtonElement;
@@ -403,6 +425,10 @@ export class HudAndInputController {
     const t = this.t();
     const lang: Language = this.save.language;
 
+    const isShura = this.save.difficulty === 'shura';
+    const diffName = isShura ? t.difficultyShura : t.difficultyNormal;
+    const diffHint = isShura ? t.difficultyShuraHint : t.difficultyNormalHint;
+
     this.screenTitle.innerHTML = `
       <div class="title-showcase">
         <div class="screen-card glass-panel title-panel">
@@ -416,6 +442,9 @@ export class HudAndInputController {
           </div>
           <div class="title-actions">
             <button type="button" class="btn-primary" id="btn-start-run">${t.startRun}</button>
+            <button type="button" class="btn-secondary difficulty-toggle ${isShura ? 'shura' : ''}" id="btn-title-diff">
+              ${lang === 'en' ? 'Difficulty' : '难度'}: ${diffName} · ${diffHint}
+            </button>
             <button type="button" class="btn-secondary" id="btn-open-shop">${t.shrineShop}</button>
             <div class="btn-row">
               <button type="button" class="btn-secondary" id="btn-title-lang">${t.language}</button>
@@ -433,6 +462,9 @@ export class HudAndInputController {
     this.screenTitle.querySelector('#btn-start-run')?.addEventListener('click', () => {
       this.unlockAudioOnce();
       this.setScreen('charselect');
+    });
+    this.screenTitle.querySelector('#btn-title-diff')?.addEventListener('click', () => {
+      this.callbacks.onToggleDifficulty();
     });
     this.screenTitle.querySelector('#btn-open-shop')?.addEventListener('click', () => {
       this.unlockAudioOnce();
@@ -490,6 +522,7 @@ export class HudAndInputController {
           </div>
         </div>
         <div class="btn-row">
+          <button type="button" class="btn-secondary difficulty-toggle ${isShura ? 'shura' : ''}" id="btn-char-diff">${lang === 'en' ? 'Difficulty' : '难度'}: ${diffName}</button>
           <button type="button" class="btn-secondary" id="btn-char-back">${t.back}</button>
         </div>
       </div>
@@ -498,6 +531,9 @@ export class HudAndInputController {
     this.screenCharSelect.querySelector('#btn-select-hero-miko')?.addEventListener('click', () => {
       this.unlockAudioOnce();
       this.callbacks.onStartRun();
+    });
+    this.screenCharSelect.querySelector('#btn-char-diff')?.addEventListener('click', () => {
+      this.callbacks.onToggleDifficulty();
     });
     this.screenCharSelect.querySelector('#btn-char-back')?.addEventListener('click', () => {
       this.setScreen('title');
@@ -568,8 +604,13 @@ export class HudAndInputController {
     this.requireEl('#btn-pause-shake').textContent = `${t.shakeLabel}: ${shakePct}`;
     this.requireEl('#btn-pause-title').textContent = t.returnTitle;
 
+    const isCompactMobile =
+      this.isTouchPrimary || (typeof window !== 'undefined' && window.innerWidth <= 620);
+    const isNarrowPortrait = typeof window !== 'undefined' && window.innerWidth <= 480;
+
     this.requireEl('#levelup-title').textContent = t.levelUpTitle;
-    this.requireEl('#levelup-sub').textContent = t.levelUpSub;
+    this.requireEl('#levelup-sub').textContent = isCompactMobile ? t.levelUpSubTouch : t.levelUpSub;
+    this.requireEl('#touch-drag-hint-text').textContent = t.touchDragHint;
     this.requireEl('#chest-title').textContent = t.chestTitle;
     this.requireEl('#chest-sub').textContent = t.chestSub;
     this.requireEl('#btn-claim-chest').textContent = t.claimChest;
@@ -585,10 +626,16 @@ export class HudAndInputController {
     this.bossBarName.textContent = t.bossName;
     this.bossIntroTitleEl.textContent = t.bossIntroTitle;
     this.bossIntroSubEl.textContent = t.bossIntroSub;
-    const nodeTimes = ['2:00', '5:00', '8:00', '10:00'];
+    this.perfectDodgeBanner.textContent = t.perfectDodgeCalligraphy;
+    const nodeTimes = isNarrowPortrait ? ['2m', '5m', '8m', '10m'] : ['2:00', '5:00', '8:00', '10:00'];
+    const compactNamesZh = ['鬼火王', '赤鬼', '潮', '通关'];
+    const compactNamesEn = ['Wisp', 'Oni', 'Surge', 'Clear'];
     for (let i = 0; i < 4; i++) {
       if (this.timelineLabelEls[i]) {
-        this.timelineLabelEls[i]!.textContent = `${nodeTimes[i]} ${t.timelineNodes[i]}`;
+        const lbl = isNarrowPortrait
+          ? (this.save.language === 'en' ? compactNamesEn[i]! : compactNamesZh[i]!)
+          : t.timelineNodes[i]!;
+        this.timelineLabelEls[i]!.textContent = `${nodeTimes[i]} ${lbl}`;
       }
     }
   }
@@ -674,6 +721,10 @@ export class HudAndInputController {
     }
 
     this.unlockAudioOnce();
+    if (!this.touchHintDismissed) {
+      this.touchHintDismissed = true;
+      this.touchDragHintEl.classList.add('hidden');
+    }
     this.joyPointerId = e.pointerId;
     this.joyOriginX = e.clientX;
     this.joyOriginY = e.clientY;
@@ -814,17 +865,23 @@ export class HudAndInputController {
   private renderUpgradeCards(choices: UpgradeOption[]): void {
     this.stopCardPreviews();
     this.upgradeGrid.innerHTML = '';
+    const t = this.t();
+    const isCompactMobile =
+      this.isTouchPrimary || (typeof window !== 'undefined' && window.innerWidth <= 620);
+    this.requireEl('#levelup-sub').textContent = isCompactMobile ? t.levelUpSubTouch : t.levelUpSub;
+
     choices.forEach((opt, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `upgrade-card${opt.goldBorder ? ' gold-highlight' : ''}`;
       btn.id = `upgrade-card-${idx}`;
       btn.setAttribute('data-testid', `upgrade-card-${idx}`);
+      const badgeClass = opt.goldBorder ? 'upgrade-link-badge' : 'upgrade-link-badge muted';
       btn.innerHTML = `
         <canvas class="upgrade-preview-canvas" width="220" height="74"></canvas>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <span class="upgrade-tag">${opt.tag}</span>
-          ${opt.linkBadge ? `<span class="upgrade-link-badge">${opt.linkBadge}</span>` : ''}
+          ${opt.linkBadge ? `<span class="${badgeClass}">${opt.linkBadge}</span>` : ''}
         </div>
         <div class="upgrade-name">${opt.name}</div>
         <div class="upgrade-desc">${opt.description}</div>
@@ -862,6 +919,14 @@ export class HudAndInputController {
       this.toastTimer = Math.max(0, this.toastTimer - frameDt);
       if (this.toastTimer === 0) {
         this.toastEl.classList.remove('visible');
+      }
+    }
+
+    if (this.isTouchPrimary && !this.touchHintDismissed && world.phase === 'playing') {
+      this.touchHintTimer = Math.max(0, this.touchHintTimer - frameDt);
+      if (this.touchHintTimer === 0) {
+        this.touchHintDismissed = true;
+        this.touchDragHintEl.classList.add('hidden');
       }
     }
 
@@ -925,12 +990,25 @@ export class HudAndInputController {
     }
 
     this.bossIntroBanner.classList.toggle('hidden', world.bossIntroTimer <= 0);
+    this.perfectDodgeBanner.classList.toggle('hidden', world.bulletTimeRemaining <= 0);
+
+    const t = this.t();
+    const diffLabel = world.difficulty === 'shura' ? t.difficultyShura : t.difficultyNormal;
+    if (this.diffPillEl.textContent !== diffLabel) {
+      this.diffPillEl.textContent = diffLabel;
+      this.diffPillEl.classList.toggle('shura', world.difficulty === 'shura');
+    }
 
     const now = performance.now();
     if (now - this.lastTelemetryAt > 125) {
       this.lastTelemetryAt = now;
-      const t = this.t();
-      const tele = `${t.killsLabel} ${world.kills} · ${world.enemies.activeCount}<br>X:${Math.round(hero.x)} Y:${Math.round(hero.y)}`;
+      const runStardust =
+        computeStardustEarned(world.kills, world.elapsedSec, world.boss.defeated, world.difficulty) +
+        world.chestStardustBonus;
+      const baseTele = `${t.killsLabel} ${world.kills} · ${t.stardustHudPrefix} ${runStardust}`;
+      const tele = this.debugMode
+        ? `${baseTele} · ${world.enemies.activeCount}<br>X:${Math.round(hero.x)} Y:${Math.round(hero.y)}`
+        : baseTele;
       if (tele !== this.cachedTelemetry) {
         this.cachedTelemetry = tele;
         this.telemetryEl.innerHTML = tele;

@@ -28,6 +28,9 @@ export interface Translations {
   returnTitle: string;
   levelUpTitle: string;
   levelUpSub: string;
+  levelUpSubTouch: string;
+  touchDragHint: string;
+  stardustHudPrefix: string;
   chestTitle: string;
   chestSub: string;
   claimChest: string;
@@ -42,6 +45,7 @@ export interface Translations {
   bossPhase1: string;
   bossPhase2: string;
   perfectDodgeToast: string;
+  perfectDodgeCalligraphy: string;
   reviveToast: string;
   ultToast: string;
   invulnTag: string;
@@ -64,6 +68,10 @@ export interface Translations {
   victoryTitle: string;
   victorySub: string;
   victoryToast: string;
+  difficultyNormal: string;
+  difficultyShura: string;
+  difficultyShuraHint: string;
+  difficultyNormalHint: string;
   timelineNodes: [string, string, string, string];
 }
 
@@ -96,6 +104,9 @@ export const I18N: Record<Language, Translations> = {
     returnTitle: '返回标题',
     levelUpTitle: '灵契觉醒 · 升级三选一',
     levelUpSub: '点击卡片或按 1 / 2 / 3 选择强化',
+    levelUpSubTouch: '点击卡片选择强化',
+    touchDragHint: '拖动任意处移动',
+    stardustHudPrefix: '星尘',
     chestTitle: '赤鬼宝箱',
     chestSub: '讨伐 Boss 获得神明赏赐！',
     claimChest: '收下赏赐',
@@ -110,6 +121,7 @@ export const I18N: Record<Language, Translations> = {
     bossPhase1: '第一阶段',
     bossPhase2: '第二阶段 · 狂暴',
     perfectDodgeToast: '完美闪避！子弹时间 0.6s',
+    perfectDodgeCalligraphy: '完美闪避！',
     reviveToast: '替身纸人发动 · 复活！',
     ultToast: '百鬼封魔 · 全屏符咒爆发！',
     invulnTag: '无敌 0.25s',
@@ -132,6 +144,10 @@ export const I18N: Record<Language, Translations> = {
     victoryTitle: '百鬼夜行 · 通关！',
     victorySub: '黎明破晓，夜市重归安宁',
     victoryToast: '夜行平定 · 百鬼退散！',
+    difficultyNormal: '普通',
+    difficultyShura: '修罗',
+    difficultyNormalHint: '标准十阶段夜行难度',
+    difficultyShuraHint: '敌血伤+35% · 弹幕加密 · 星尘+50%',
     timelineNodes: ['鬼火王', '赤鬼', '百鬼潮', '通关'],
   },
   en: {
@@ -162,6 +178,9 @@ export const I18N: Record<Language, Translations> = {
     returnTitle: 'Title Screen',
     levelUpTitle: 'Spirit Awakening · Pick 1 of 3',
     levelUpSub: 'Click a card or press 1 / 2 / 3',
+    levelUpSubTouch: 'Tap a card to choose',
+    touchDragHint: 'Drag anywhere to move',
+    stardustHudPrefix: 'Stardust',
     chestTitle: 'Oni Treasure Chest',
     chestSub: 'Spoils from defeating Aka-Oni!',
     claimChest: 'Claim Reward',
@@ -176,6 +195,7 @@ export const I18N: Record<Language, Translations> = {
     bossPhase1: 'Phase I',
     bossPhase2: 'Phase II · Enraged',
     perfectDodgeToast: 'PERFECT DODGE! Bullet Time 0.6s',
+    perfectDodgeCalligraphy: 'PERFECT DODGE!',
     reviveToast: 'Scapegoat Charm Triggered!',
     ultToast: 'Spirit Seal · Fullscreen Burst!',
     invulnTag: 'i-Frame 0.25s',
@@ -198,6 +218,10 @@ export const I18N: Record<Language, Translations> = {
     victoryTitle: 'Night Parade Cleared!',
     victorySub: 'Dawn breaks over the shrine market.',
     victoryToast: 'Night Parade Vanquished!',
+    difficultyNormal: 'Normal',
+    difficultyShura: 'Shura',
+    difficultyNormalHint: 'Standard 10-stage escalation',
+    difficultyShuraHint: 'Enemy HP/DMG +35% · Denser Barrages · +50% Stardust',
     timelineNodes: ['Wisp King', 'Aka-Oni', 'Surge', 'Clear'],
   },
 };

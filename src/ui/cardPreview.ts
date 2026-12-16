@@ -161,7 +161,9 @@ export function drawUpgradePreviewFrame(
   h: number,
 ): void {
   preloadCardPreviewAssets();
-  const phase = (tSec % 2.0) / 2.0; // 2-second loop [0, 1)
+  const safeT = Number.isFinite(tSec) ? tSec : 0;
+  const wrapped = ((safeT % 2.0) + 2.0) % 2.0;
+  const phase = wrapped / 2.0; // 2-second loop [0, 1)
   ctx.clearRect(0, 0, w, h);
 
   const bg = ctx.createLinearGradient(0, 0, 0, h);
@@ -276,42 +278,120 @@ export function drawUpgradePreviewFrame(
       const lIdx = Math.min(4, Math.floor(((phase - 0.36) / 0.34) * 5));
       drawAtlasFrame(ctx, `fx_lightning_${lIdx}`, ex - 4, ey - 20, 0.95, { tint: '#c084fc' });
     }
-  } else if (id === 'p_spirit' || id === 'p_haste') {
-    drawFeiyinSprite(ctx, hx + 26, hy, 0.088, { alpha: 0.45 });
-    drawFeiyinSprite(ctx, hx, hy, 0.09);
-    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.44) * 1.4);
-    const p = Math.min(1, phase / 0.55);
-    drawAtlasFrame(ctx, 'proj_talisman', hx + 26 + p * (ex - hx - 22), hy - 22, 0.95, {
-      tint: '#3df5ff',
-    });
-  } else if (id === 'p_magatama' || id === 'p_bell') {
+  } else if (id === 'p_spirit') {
+    // 聚灵符: enlarged crimson-gold talisman hits enemy & pops big golden crit number 32!
     drawFeiyinSprite(ctx, hx, hy, 0.092);
-    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.42) * 1.45);
-    const pull = phase;
-    for (let g = 0; g < 3; g++) {
-      const gx = ex - 18 - pull * (ex - hx - 22) + g * 10;
-      const gy = hy - 12 - Math.sin(pull * Math.PI + g) * 8;
-      drawAtlasFrame(ctx, 'xp_gem', gx, gy, 0.82);
+    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.36) * 1.45);
+    const p = Math.min(1, phase / 0.45);
+    if (phase < 0.55) {
+      drawAtlasFrame(ctx, 'proj_talisman', hx + 16 + p * (ex - hx - 16), hy - 22, 1.25, {
+        tint: '#ffd36b',
+      });
     }
-    const shot = Math.min(1, phase / 0.5);
-    drawAtlasFrame(ctx, 'proj_talisman', hx + 16 + shot * (ex - hx - 16), hy - 22, 0.85, {
-      tint: '#76ff8f',
-    });
-    drawAtlasFrame(ctx, 'pickup_heal_pill', hx + 24, hy - 34 - Math.sin(phase * Math.PI) * 5, 0.54);
-  } else {
+    if (phase >= 0.38 && phase < 0.85) {
+      const bIdx = Math.min(5, Math.floor(((phase - 0.38) / 0.47) * 6));
+      drawAtlasFrame(ctx, `fx_fire_burst_${bIdx}`, ex - 4, ey - 20, 0.9, { tint: '#ffd36b' });
+      ctx.save();
+      ctx.font = 'bold 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#1f080e';
+      const lift = (phase - 0.38) * 28;
+      ctx.strokeText('32!', ex - 2, ey - 32 - lift);
+      ctx.fillStyle = '#ffe875';
+      ctx.fillText('32!', ex - 2, ey - 32 - lift);
+      ctx.restore();
+    }
+  } else if (id === 'p_haste') {
+    // 急行脚绊: high-speed horizontal sprint + 3 cyan speed-line afterimage silhouettes
+    const runX = 28 + phase * (w - 64);
+    for (let s = 1; s <= 3; s++) {
+      const gx = runX - s * 18;
+      if (gx > 12) {
+        drawFeiyinSprite(ctx, gx, hy, 0.088, { alpha: 0.48 - s * 0.12, dashTilt: 0.16 });
+      }
+      ctx.strokeStyle = `rgba(61, 245, 255, ${0.75 - s * 0.18})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.max(6, runX - s * 22 - 14), hy - 14 - s * 9);
+      ctx.lineTo(Math.max(12, runX - s * 10), hy - 14 - s * 9);
+      ctx.stroke();
+    }
+    drawFeiyinSprite(ctx, runX, hy, 0.094, { dashTilt: 0.18 });
+  } else if (id === 'p_magatama') {
+    // 招财勾玉: wide pulsing magnet ring pulls 8 scattered XP gems from every direction
+    const cx = w * 0.48;
+    const cy = h * 0.56;
+    const ringR = 54 - (phase * 36) % 36;
+    ctx.strokeStyle = 'rgba(61, 245, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, ringR, ringR * 0.62, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    drawFeiyinSprite(ctx, cx, hy, 0.09);
+    for (let g = 0; g < 8; g++) {
+      const ang = (g / 8) * Math.PI * 2 + phase * 1.4;
+      const dist = (1 - ((phase + g * 0.1) % 1)) * 74 + 10;
+      const gx = cx + Math.cos(ang) * dist;
+      const gy = cy + Math.sin(ang) * dist * 0.52;
+      drawAtlasFrame(ctx, 'xp_gem', gx, gy, 0.78);
+    }
+  } else if (id === 'p_bell') {
+    // 巫女银铃: chime shockwaves around Feiyin + rapid-fire stream of 6 staggered shots
     drawFeiyinSprite(ctx, hx, hy, 0.092);
-    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex - 4, ey + 2, (phase - 0.44) * 1.4);
-    drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex - 8, ey - 22, (phase - 0.44) * 1.4);
+    drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex, ey, ((phase * 2) % 1) - 0.35);
+    const waveR = Math.max(1, 12 + ((phase * 3) % 1) * 26);
+    ctx.strokeStyle = `rgba(255, 211, 107, ${1 - ((phase * 3) % 1)})`;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(hx, hy - 26, waveR, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let b = 0; b < 6; b++) {
+      const bp = (phase * 2.2 + b * 0.18) % 1;
+      const bx = hx + 16 + bp * (ex - hx - 16);
+      const by = hy - 22 + Math.sin(b * 1.9) * 5;
+      drawAtlasFrame(ctx, 'proj_talisman', bx, by, 0.76, { tint: '#76ff8f' });
+    }
+  } else if (id === 'p_fan') {
+    // 天狗折扇: single shot fans wide into 3 angled blades hitting top/mid/bottom yokai
+    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex - 4, ey - 24, (phase - 0.42) * 1.4);
+    drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex, ey, (phase - 0.42) * 1.4);
     const f = Math.min(1, phase / 0.52);
     for (let i = -1; i <= 1; i++) {
       drawAtlasFrame(
         ctx,
         'proj_talisman',
         hx + 16 + f * (ex - hx - 16),
-        hy - 22 + i * f * 15,
-        0.85,
-        { rotation: i * 0.2 },
+        hy - 22 + i * f * 20,
+        0.88,
+        { rotation: i * 0.28, tint: '#ffe875' },
       );
+    }
+  } else if (id === 'fallback_heal') {
+    drawFeiyinSprite(ctx, w * 0.45, hy, 0.092);
+    const bob = Math.sin(phase * Math.PI * 2) * 5;
+    drawAtlasFrame(ctx, 'pickup_heal_pill', w * 0.45 + 32, hy - 26 + bob, 0.78);
+    ctx.strokeStyle = 'rgba(118, 255, 143, 0.75)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(w * 0.45, hy - 24, 16 + phase * 18, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (id === 'fallback_power') {
+    drawFeiyinSprite(ctx, hx, hy, 0.092);
+    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.35) * 1.5);
+    const p = Math.min(1, phase / 0.45);
+    drawAtlasFrame(ctx, 'proj_talisman', hx + 16 + p * (ex - hx - 16), hy - 22, 1.25, {
+      tint: '#ff5d8f',
+    });
+  } else {
+    // fallback_stardust: golden koban coins showering into Feiyin
+    drawFeiyinSprite(ctx, hx + 16, hy, 0.092);
+    for (let c = 0; c < 5; c++) {
+      const cp = (phase + c * 0.16) % 1;
+      const cx = w - 26 - cp * (w - 86);
+      const cy = 14 + cp * (hy - 32) - Math.sin(cp * Math.PI) * 18;
+      drawAtlasFrame(ctx, 'pickup_stardust', cx, cy, 0.65);
     }
   }
 }

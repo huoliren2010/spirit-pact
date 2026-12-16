@@ -39,11 +39,18 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
     await page.keyboard.down('KeyW');
     await page.waitForTimeout(450);
     await page.keyboard.press('Space');
-    await page.waitForTimeout(90);
-
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'desktop-move-dash.png') });
+    await page.waitForFunction(
+      () => {
+        const s = window.__SPIRIT_PACT__?.getState();
+        return Boolean(s && s.dashCooldownRemaining > 0);
+      },
+      null,
+      { timeout: 1000 },
+    );
+    await page.waitForTimeout(45);
 
     const after = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'desktop-move-dash.png') });
     await page.keyboard.up('KeyD');
     await page.keyboard.up('KeyW');
 
@@ -987,5 +994,339 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
 
     await context.close();
     expect(errors).toEqual([]);
+  });
+
+  test('M9 Acceptance: VFX showcase, real-combat Perfect Dodge, 390x667 cards & 5 distinct passive previews, clean HUD, Boss fair & 500-enemy <8ms', async ({
+    browser,
+  }) => {
+    // 1. m9-vfx-showcase.png (?vfx=demo normal camera)
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+      });
+
+      await page.goto('/?vfx=demo');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 4),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        api.debugSetTickerPaused(true);
+        api.debugStepFrames(8);
+      });
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-vfx-showcase.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 2. m9-perfect-dodge.png: REAL melee enemy closing in + real Space key dash (NO debugTriggerPerfectDodge)
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?autostart=1');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 5),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        api.debugSetTickerPaused(true);
+        w.enemies.reset();
+        w.projectiles.reset();
+        const eid = w.enemies.alloc();
+        w.enemies.kind[eid] = 0; // e_lantern melee mob
+        w.enemies.x[eid] = w.hero.x + 36; // inside hero.radius(12) + 14 + 28 = 54px
+        w.enemies.y[eid] = w.hero.y;
+        w.enemies.prevX[eid] = w.enemies.x[eid]!;
+        w.enemies.prevY[eid] = w.enemies.y[eid]!;
+        w.enemies.maxHp[eid] = 60;
+        w.enemies.hp[eid] = 60;
+        w.enemies.radius[eid] = 14;
+        w.enemies.speed[eid] = 60;
+        w.enemies.alpha[eid] = 1;
+        w.hero.dashCooldownRemaining = 0;
+        api.debugStepFrames(1);
+      });
+
+      await page.keyboard.down('KeyA');
+      await page.keyboard.down('Space');
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(8));
+      await page.keyboard.up('Space');
+      await page.keyboard.up('KeyA');
+
+      const dodgeCheck = await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const banner = document.getElementById('perfect-dodge-banner');
+        return {
+          count: api.world.perfectDodgeCount,
+          bulletTime: api.world.bulletTimeRemaining,
+          bannerHidden: banner?.classList.contains('hidden') ?? true,
+          bannerText: banner?.textContent ?? '',
+        };
+      });
+      expect(dodgeCheck.count).toBeGreaterThanOrEqual(1);
+      expect(dodgeCheck.bulletTime).toBeGreaterThan(0);
+      expect(dodgeCheck.bannerHidden).toBe(false);
+      expect(dodgeCheck.bannerText).toContain('完美闪避');
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-perfect-dodge.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 3. m9-cards-se.png: 390x667 touch viewport + 844x390 modal safety + 5 distinct passive previews + strict gold border
+    {
+      const ctx = await browser.newContext({
+        viewport: { width: 390, height: 667 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?autostart=1');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 5),
+      );
+
+      // Capture live <canvas> data URLs for all 5 passive previews
+      const previewUrls: Record<string, string> = {};
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        w.weapons = { w_talisman: 5, w_blade: 5, w_kitsune_ring: 5 };
+        w.evolutions = {
+          w_talisman: 'evo_talisman_rain',
+          w_blade: 'evo_blade_ring',
+          w_kitsune_ring: 'evo_kitsune_nine',
+        };
+        w.passives = { p_spirit: 1, p_haste: 1, p_magatama: 1, p_bell: 5, p_fan: 2 };
+        api.debugTriggerLevelUp();
+      });
+      await page.waitForSelector('#levelup-modal.open .upgrade-preview-canvas');
+      await page.waitForTimeout(700);
+      const batch1 = await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const canvases = Array.from(document.querySelectorAll('#upgrade-grid .upgrade-preview-canvas')) as HTMLCanvasElement[];
+        return api.world.pendingUpgradeChoices.map((opt, idx) => ({
+          id: opt.id,
+          url: canvases[idx]?.toDataURL() ?? '',
+        }));
+      });
+      for (const item of batch1) previewUrls[item.id] = item.url;
+
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        w.phase = 'playing';
+        api.debugStepFrames(1);
+        w.passives = { p_spirit: 5, p_haste: 5, p_magatama: 1, p_bell: 1, p_fan: 1 };
+        api.debugTriggerLevelUp();
+      });
+      await page.waitForTimeout(700);
+      const batch2 = await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const canvases = Array.from(document.querySelectorAll('#upgrade-grid .upgrade-preview-canvas')) as HTMLCanvasElement[];
+        return api.world.pendingUpgradeChoices.map((opt, idx) => ({
+          id: opt.id,
+          url: canvases[idx]?.toDataURL() ?? '',
+        }));
+      });
+      for (const item of batch2) previewUrls[item.id] = item.url;
+
+      const passiveIds = ['p_spirit', 'p_haste', 'p_magatama', 'p_bell', 'p_fan'];
+      for (const pid of passiveIds) {
+        expect(previewUrls[pid]?.length ?? 0).toBeGreaterThan(200);
+      }
+      expect(new Set(passiveIds.map((pid) => previewUrls[pid])).size).toBe(5);
+
+      // Now stage 1 immediate evolution (gold-highlight) + 1 "还差：" card (NO gold-highlight) for m9-cards-se.png
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        w.phase = 'playing';
+        api.debugStepFrames(1);
+        w.weapons = { w_talisman: 5, w_blade: 1, w_kitsune_ring: 1 };
+        w.evolutions = { w_talisman: null, w_blade: null, w_kitsune_ring: null };
+        w.passives = { p_spirit: 1, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 };
+        w.evolveCharms = 1;
+        api.debugTriggerLevelUp();
+      });
+      await page.waitForTimeout(750);
+
+      const seModalStats = await page.evaluate(() => {
+        const panel = document.querySelector('#levelup-modal .modal-panel') as HTMLElement;
+        const subText = document.getElementById('levelup-sub')?.textContent ?? '';
+        const cards = Array.from(document.querySelectorAll('#upgrade-grid .upgrade-card')) as HTMLElement[];
+        const goldCount = document.querySelectorAll('#upgrade-grid .upgrade-card.gold-highlight').length;
+        const missingBadgeCards = cards.filter(
+          (c) => (c.textContent?.includes('还差：') ?? false) && c.classList.contains('gold-highlight'),
+        ).length;
+        const style = getComputedStyle(panel);
+        const rect = panel.getBoundingClientRect();
+        return {
+          subText,
+          cardCount: cards.length,
+          goldCount,
+          missingBadgeCards,
+          overflowY: style.overflowY,
+          panelHeight: rect.height,
+          viewportHeight: window.innerHeight,
+          canScroll: panel.scrollHeight >= panel.clientHeight,
+        };
+      });
+      expect(seModalStats.cardCount).toBe(3);
+      expect(seModalStats.subText).not.toContain('1 / 2 / 3');
+      expect(seModalStats.goldCount).toBeGreaterThanOrEqual(1);
+      expect(seModalStats.missingBadgeCards).toBe(0);
+      expect(seModalStats.panelHeight).toBeLessThanOrEqual(seModalStats.viewportHeight * 0.94);
+      expect(['auto', 'scroll']).toContain(seModalStats.overflowY);
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-cards-se.png') });
+
+      // Also verify 844x390 landscape modal containment
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.waitForTimeout(100);
+      const lsCheck = await page.evaluate(() => {
+        const panel = document.querySelector('#levelup-modal .modal-panel') as HTMLElement;
+        const rect = panel.getBoundingClientRect();
+        return { h: rect.height, vh: window.innerHeight, sh: panel.scrollHeight, ch: panel.clientHeight };
+      });
+      expect(lsCheck.h).toBeLessThanOrEqual(lsCheck.vh * 0.94);
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 4. m9-hud-clean.png: Clean HUD without X:/Y: + difficulty toggle + cherry blossom petals + obstacle collision
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/');
+      await page.waitForSelector('#btn-title-diff');
+      const beforeDiff = await page.locator('#btn-title-diff').textContent();
+      await page.click('#btn-title-diff');
+      const afterDiff = await page.locator('#btn-title-diff').textContent();
+      expect(beforeDiff).not.toEqual(afterDiff);
+      expect(afterDiff).toContain('修罗');
+      await page.click('#btn-title-diff'); // switch back to Normal
+
+      await page.click('#btn-start-run');
+      await page.click('#btn-select-hero-miko');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().screen === 'game'),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        api.debugSetTickerPaused(true);
+        api.debugStepFrames(150);
+      });
+      const hudInfo = await page.evaluate(() => ({
+        telemetry: document.getElementById('hud-telemetry')?.textContent ?? '',
+        diffPill: document.getElementById('hud-diff-pill')?.textContent ?? '',
+      }));
+      expect(hudInfo.telemetry).not.toContain('X:');
+      expect(hudInfo.telemetry).not.toContain('Y:');
+      expect(hudInfo.telemetry).toContain('星尘');
+      expect(hudInfo.diffPill).toBe('普通');
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-hud-clean.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 5. m9-boss-fair.png: ?boss=1 spawn >=340px, 5s survival with light movement + fire ring + fan barrage
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?boss=1');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 2),
+      );
+      const initCheck = await page.evaluate(() => {
+        const w = window.__SPIRIT_PACT__!.world;
+        return {
+          dist: Math.hypot(w.boss.x - w.hero.x, w.boss.y - w.hero.y),
+          intro: w.bossIntroTimer,
+        };
+      });
+      expect(initCheck.dist).toBeGreaterThanOrEqual(340);
+
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugSetTickerPaused(true));
+      // Survive 1.5s intro, then step toward Boss & kite around it for >5s total (330 frames)
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(100));
+      await page.keyboard.down('KeyD');
+      await page.keyboard.down('KeyS');
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(100));
+      await page.keyboard.up('KeyD');
+      await page.keyboard.up('KeyS');
+      await page.keyboard.down('KeyW');
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        // Ensure Boss slams and fires fan right in camera view so both 4s fire ring & red fan orbs show clearly
+        w.boss.aiState = 'slam_windup';
+        w.boss.slamX = w.boss.x - 45;
+        w.boss.slamY = w.boss.y + 30;
+        w.boss.slamRadius = 128;
+        w.boss.stateTimer = 0.01;
+        api.debugStepFrames(88);
+        w.boss.aiState = 'fan_cast';
+        w.boss.stateTimer = 0.25;
+        api.debugStepFrames(40);
+      });
+      await page.keyboard.up('KeyW');
+
+      const afterBoss = await page.evaluate(() => {
+        const w = window.__SPIRIT_PACT__!.world;
+        return {
+          phase: w.phase,
+          hp: w.hero.hp,
+          fireZones: w.bossFireZones.length,
+        };
+      });
+      expect(afterBoss.phase).toBe('playing');
+      expect(afterBoss.hp).toBeGreaterThan(0);
+      expect(afterBoss.fireZones).toBeGreaterThanOrEqual(1);
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-boss-fair.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 6. m9-stress-500.png: 500 enemies at 1x & 2x DPR with avgWorkMs < 8ms
+    {
+      for (const dpr of [1, 2]) {
+        const ctx = await browser.newContext({
+          viewport: { width: 1280, height: 720 },
+          deviceScaleFactor: dpr,
+        });
+        const page = await ctx.newPage();
+        await page.goto('/?stress=500');
+        await page.waitForFunction(() =>
+          Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().enemyCount >= 500),
+        );
+        await page.waitForTimeout(500);
+        await page.evaluate(() => window.__SPIRIT_PACT__!.resetPerfStats());
+        await page.waitForTimeout(3500);
+        const perf = await page.evaluate(() => window.__SPIRIT_PACT__!.getPerfStats());
+        console.log(`M9 500-enemy ${dpr}x DPR perf:`, JSON.stringify(perf));
+        expect(perf.avgWorkMs).toBeLessThan(8);
+        if (dpr === 1) {
+          await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-stress-500.png') });
+        }
+        await ctx.close();
+      }
+    }
   });
 });
