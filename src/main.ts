@@ -11,15 +11,24 @@ import {
   type SaveData,
   type ShakeScale,
 } from './data/save.ts';
-import type { PassiveLevels, WeaponLevels } from './data/weapons.ts';
+import {
+  EVOLUTIONS,
+  SYNERGIES,
+  type PassiveLevels,
+  type SynergyId,
+  type WeaponEvolutions,
+  type WeaponLevels,
+} from './data/weapons.ts';
 import { GameRenderer } from './render/gameRenderer.ts';
 import { loadGameAssets } from './render/mainAtlas.ts';
 import { createPixiContext } from './render/pixiApp.ts';
 import { FixedStepAccumulator } from './sim/fixedLoop.ts';
+import { pickThreeUpgrades } from './sim/progression.ts';
 import {
   claimChestReward,
   createWorldSim,
   damageHero,
+  refreshActiveSynergies,
   resetWorldSim,
   selectUpgradeChoice,
   stepWorldSim,
@@ -28,6 +37,7 @@ import {
   type GamePhase,
   type WorldSimState,
 } from './sim/worldSim.ts';
+import { spawnBossState } from './sim/bossSim.ts';
 import { HudAndInputController, type AppScreen } from './ui/hud.ts';
 
 export interface DebugGameHandle {
@@ -35,6 +45,12 @@ export interface DebugGameHandle {
   debugKillHero: () => void;
   debugTriggerPerfectDodge: () => void;
   debugDamageBoss: (amount: number) => void;
+  debugGiveEvolveCharm: (count?: number) => void;
+  debugTriggerLevelUp: () => void;
+  debugRefreshSynergies: () => void;
+  debugTriggerBossIntro: () => void;
+  debugJumpToTime: (sec: number) => void;
+  debugGetHeroScreenPos: () => { x: number; y: number };
   debugStepFrames: (count: number) => void;
   debugSetTickerPaused: (paused: boolean) => void;
   getSave: () => SaveData;
@@ -63,6 +79,9 @@ export interface DebugGameHandle {
     kills: number;
     elapsedSec: number;
     enemyCount: number;
+    pickupCount: number;
+    breakableCount: number;
+    evolveCharms: number;
     pickupCombo: number;
     maxPickupCombo: number;
     spawnedKindMask: number;
@@ -75,6 +94,11 @@ export interface DebugGameHandle {
     boss: { active: boolean; hp: number; maxHp: number; phase: 1 | 2; aiState: string };
     weapons: WeaponLevels;
     passives: PassiveLevels;
+    evolutions: WeaponEvolutions;
+    activeSynergies: SynergyId[];
+    afterimageCount: number;
+    bossIntroTimer: number;
+    victory: boolean;
     dashRemaining: number;
     dashCooldownRemaining: number;
     invulnRemaining: number;
@@ -102,9 +126,15 @@ async function boot(): Promise<void> {
   const stressCount = Number.isFinite(stressParam) && stressParam > 0 ? stressParam : 0;
   const forceBoss = params.get('boss') === '1';
   const juiceDemo = params.get('juice') === 'demo';
+  const motionDemo = params.get('motion') === 'demo';
   const zoomParam = Number.parseFloat(params.get('zoom') ?? '1');
   const zoomMultiplier = Number.isFinite(zoomParam) && zoomParam > 0 ? zoomParam : 1;
-  const autostart = params.get('autostart') === '1' || stressCount > 0 || forceBoss || juiceDemo;
+  const autostart =
+    params.get('autostart') === '1' ||
+    stressCount > 0 ||
+    forceBoss ||
+    juiceDemo ||
+    motionDemo;
 
   let save = loadSave();
   const initialScreen: AppScreen = autostart ? 'game' : 'title';
@@ -119,8 +149,10 @@ async function boot(): Promise<void> {
     stressCount,
     forceBoss,
     juiceDemo,
+    motionDemo,
     shopLevels: save.shopLevels,
   });
+  world.language = save.language;
   if (initialScreen !== 'game') {
     world.phase = 'paused';
   } else {
@@ -160,6 +192,7 @@ async function boot(): Promise<void> {
     },
     onToggleLanguage: () => {
       save = { ...save, language: save.language === 'zh' ? 'en' : 'zh' };
+      world.language = save.language;
       persistSave(save);
       hud.setSave(save);
     },
@@ -213,13 +246,67 @@ async function boot(): Promise<void> {
         world.boss.flashTimer = 0.1;
       }
     },
+    debugGiveEvolveCharm: (count = 1) => {
+      world.evolveCharms += count;
+      hud.showToast(I18N[save.language].evolveCharmToast, 1.8);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+    },
+    debugTriggerLevelUp: () => {
+      world.pendingUpgradeChoices = pickThreeUpgrades(
+        world.weapons,
+        world.passives,
+        () => 0.37,
+        world.evolutions,
+        world.evolveCharms,
+        save.language,
+      );
+      if (world.pendingUpgradeChoices.length > 0) {
+        world.phase = 'levelup';
+        hud.updateHud(world, pixi.metrics, 1 / 60);
+      }
+    },
+    debugRefreshSynergies: () => {
+      refreshActiveSynergies(world);
+      if (world.events.unlockedSynergy) {
+        const sDef = SYNERGIES[world.events.unlockedSynergy];
+        const sName = save.language === 'en' ? sDef.nameEn : sDef.name;
+        hud.showToast(`${I18N[save.language].synergyUnlockedPrefix}${sName}`, 2.2);
+      }
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+    },
+    debugTriggerBossIntro: () => {
+      world.elapsedSec = Math.max(world.elapsedSec, 300);
+      world.bulletTimeRemaining = 0;
+      world.timeScale = 1;
+      spawnBossState(world.boss, world.hero.x, world.hero.y, 0.35);
+      world.bossIntroTimer = 1.5;
+      world.shakeIntensity = 8;
+      audio.playBossAlert();
+      renderer.render(world, 1, 1 / 60, save.shakeScale);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+      pixi.app.render();
+    },
+    debugJumpToTime: (sec: number) => {
+      world.elapsedSec = sec;
+      stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, 1 / 60);
+      renderer.render(world, 1, 1 / 60, save.shakeScale);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+      pixi.app.render();
+    },
+    debugGetHeroScreenPos: () => {
+      const scale = renderer.zoom;
+      return {
+        x: pixi.metrics.width * 0.5 + (world.hero.x - renderer.camera.x) * scale,
+        y: pixi.metrics.height * 0.5 + (world.hero.y - renderer.camera.y) * scale,
+      };
+    },
     debugStepFrames: (count: number) => {
       const fixedStep = 1 / 60;
       for (let i = 0; i < count; i++) {
         stepSimTick(fixedStep);
+        renderer.render(world, 1, fixedStep, save.shakeScale);
         if (world.phase !== 'playing') break;
       }
-      renderer.render(world, 1, fixedStep, save.shakeScale);
       hud.updateHud(world, pixi.metrics, fixedStep);
       pixi.app.render();
     },
@@ -262,6 +349,9 @@ async function boot(): Promise<void> {
       kills: world.kills,
       elapsedSec: world.elapsedSec,
       enemyCount: world.enemies.activeCount,
+      pickupCount: world.pickups.activeCount,
+      breakableCount: world.breakables.activeCount,
+      evolveCharms: world.evolveCharms,
       pickupCombo: world.pickupCombo,
       maxPickupCombo: world.maxPickupCombo,
       spawnedKindMask: world.spawnedKindMask,
@@ -280,6 +370,11 @@ async function boot(): Promise<void> {
       },
       weapons: { ...world.weapons },
       passives: { ...world.passives },
+      evolutions: { ...world.evolutions },
+      activeSynergies: [...world.activeSynergies],
+      afterimageCount: world.afterimageClones.length,
+      bossIntroTimer: world.bossIntroTimer,
+      victory: world.victory,
       dashRemaining: world.hero.dashRemaining,
       dashCooldownRemaining: world.hero.dashCooldownRemaining,
       invulnRemaining: world.hero.invulnRemaining,
@@ -310,7 +405,15 @@ async function boot(): Promise<void> {
       if (world.events.dashed) audio.playDash();
       if (world.events.fired) audio.playShoot();
       if (world.events.hit) audio.playHit();
-      if (world.events.pickup) audio.playPickup(world.pickupCombo);
+      if (world.events.pickup) {
+        audio.playPickup(world.pickupCombo);
+        const pk = world.events.pickedKind;
+        if (pk === 'heal_pill') hud.showToast(I18N[save.language].healPillToast, 1.4);
+        else if (pk === 'magnet') hud.showToast(I18N[save.language].magnetToast, 1.6);
+        else if (pk === 'talisman_bomb') hud.showToast(I18N[save.language].bombToast, 1.6);
+        else if (pk === 'stardust_coin') hud.showToast(I18N[save.language].stardustToast, 1.3);
+        else if (pk === 'evolve_charm') hud.showToast(I18N[save.language].evolveCharmToast, 2.0);
+      }
       if (world.events.leveledUp) audio.playLevelUp();
       if (world.events.playerHurt) audio.playHurt();
       if (world.events.newEnemyKind) {
@@ -337,6 +440,33 @@ async function boot(): Promise<void> {
       if (world.events.revived) {
         audio.playLevelUp();
         hud.showToast(I18N[save.language].reviveToast, 1.8);
+      }
+      if (world.events.unlockedSynergy) {
+        const sDef = SYNERGIES[world.events.unlockedSynergy];
+        const sName = save.language === 'en' ? sDef.nameEn : sDef.name;
+        audio.playLevelUp();
+        hud.showToast(`${I18N[save.language].synergyUnlockedPrefix}${sName}`, 2.2);
+      }
+      if (world.events.evolvedId) {
+        const eDef = EVOLUTIONS[world.events.evolvedId];
+        const eName = save.language === 'en' ? eDef.nameEn : eDef.name;
+        audio.playLevelUp();
+        hud.showToast(`${I18N[save.language].evolveSuccessPrefix}${eName}`, 2.2);
+      }
+      if (world.events.synergyTriggered === 'syn_afterimage_volley') {
+        hud.showToast(I18N[save.language].afterimageToast, 1.4);
+      } else if (world.events.synergyTriggered === 'syn_wind_thunder_pull') {
+        hud.showToast(I18N[save.language].vortexToast, 1.4);
+      } else if (world.events.synergyTriggered === 'syn_spirit_reflow') {
+        hud.showToast(I18N[save.language].reflowToast, 1.4);
+      }
+      if (world.events.wispKingAlert) {
+        audio.playBossAlert();
+        hud.showToast(I18N[save.language].wispKingToast, 2.5);
+      }
+      if (world.events.victoryAlert) {
+        audio.playLevelUp();
+        hud.showToast(I18N[save.language].victoryToast, 2.2);
       }
     });
 

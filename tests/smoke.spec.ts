@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
@@ -649,5 +651,341 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
     expect(finalState.maxPickupCombo).toBeGreaterThanOrEqual(3);
     expect(errors).toEqual([]);
     await context.close();
+  });
+
+  test('M8 Motion (?motion=demo): zero foot slip (<1.5px), 4x4 frame strip + webm video', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 960, height: 640 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto('/?motion=demo&zoom=2.5');
+    await page.waitForFunction(() =>
+      Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 5),
+    );
+
+    // Pause ticker & assert planted-foot displacement < 1.5px
+    await page.evaluate(() => window.__SPIRIT_PACT__!.debugSetTickerPaused(true));
+
+    const slipStats = await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      w.elapsedSec = 0;
+      let maxSlip = 0;
+      let checked = 0;
+      for (let i = 0; i < 156; i++) {
+        api.debugStepFrames(1);
+        const h = w.hero;
+        if (h.speed > 110 && h.dashRemaining <= 0 && h.dashWindupRemaining <= 0) {
+          if (h.feet.front.wasPlanted && h.feet.front.planted) {
+            checked++;
+            const d = Math.hypot(
+              h.feet.front.worldX - h.feet.front.prevWorldX,
+              h.feet.front.worldY - h.feet.front.prevWorldY,
+            );
+            if (d > maxSlip) maxSlip = d;
+          }
+          if (h.feet.back.wasPlanted && h.feet.back.planted) {
+            checked++;
+            const d = Math.hypot(
+              h.feet.back.worldX - h.feet.back.prevWorldX,
+              h.feet.back.worldY - h.feet.back.prevWorldY,
+            );
+            if (d > maxSlip) maxSlip = d;
+          }
+        }
+      }
+      return { maxSlip, checked };
+    });
+    expect(slipStats.checked).toBeGreaterThan(30);
+    expect(slipStats.maxSlip).toBeLessThan(1.5);
+
+    const frameDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m8-frames-'));
+    const stripDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m8-strip-'));
+    const turnDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-m8-turn-'));
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      api.world.elapsedSec = 0;
+      api.world.hero.x = 0;
+      api.world.hero.y = 0;
+      api.world.hero.prevX = 0;
+      api.world.hero.prevY = 0;
+    });
+
+    // Capture full-motion 360x360 hero-centered crops (full head-to-foot margin, HUD hidden in close-up strips)
+    const getHeroClip = async () => {
+      const pos = await page.evaluate(() => window.__SPIRIT_PACT__!.debugGetHeroScreenPos());
+      return {
+        x: Math.max(0, Math.min(960 - 360, Math.round(pos.x - 180))),
+        y: Math.max(0, Math.min(640 - 360, Math.round(pos.y - 295))),
+        width: 360,
+        height: 360,
+      };
+    };
+
+    let stripIdx = 0;
+    for (let f = 0; f < 42; f++) {
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(4));
+      const p = path.join(frameDir, `vid-${String(f).padStart(3, '0')}.png`);
+      await page.screenshot({ path: p });
+      // Every 4 frames across walk -> stop -> 180-deg turn -> dash stretch (frames 18..33)
+      if (f >= 18 && f < 34 && stripIdx < 16) {
+        await page.evaluate(() => {
+          const hud = document.getElementById('hud-root');
+          if (hud) hud.style.visibility = 'hidden';
+        });
+        await page.screenshot({
+          path: path.join(stripDir, `frame-${String(stripIdx++).padStart(2, '0')}.png`),
+          clip: await getHeroClip(),
+        });
+        await page.evaluate(() => {
+          const hud = document.getElementById('hud-root');
+          if (hud) hud.style.visibility = 'visible';
+        });
+      }
+    }
+
+    // Separate 1x6 keyframe strip specifically for "急停 -> 反向" (t = 1.48s -> 1.88s)
+    await page.evaluate(() => {
+      const hud = document.getElementById('hud-root');
+      if (hud) hud.style.visibility = 'hidden';
+      const api = window.__SPIRIT_PACT__!;
+      api.world.elapsedSec = 1.46;
+      api.world.hero.x = 0;
+      api.world.hero.y = 0;
+      api.world.hero.prevX = 0;
+      api.world.hero.prevY = 0;
+      api.debugStepFrames(2);
+    });
+    for (let tIdx = 0; tIdx < 6; tIdx++) {
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(4));
+      await page.screenshot({
+        path: path.join(turnDir, `turn-${String(tIdx).padStart(2, '0')}.png`),
+        clip: await getHeroClip(),
+      });
+    }
+
+    const stripPath = path.join(ARTIFACT_DIR, 'm8-motion-strip.png');
+    execFileSync('ffmpeg', [
+      '-y',
+      '-i',
+      path.join(stripDir, 'frame-%02d.png'),
+      '-vf',
+      'tile=4x4',
+      stripPath,
+    ]);
+
+    const turnPath = path.join(ARTIFACT_DIR, 'm8-motion-turn.png');
+    execFileSync('ffmpeg', [
+      '-y',
+      '-i',
+      path.join(turnDir, 'turn-%02d.png'),
+      '-vf',
+      'tile=6x1',
+      turnPath,
+    ]);
+
+    const webmPath = path.join(ARTIFACT_DIR, 'm8-motion.webm');
+    execFileSync('ffmpeg', [
+      '-y',
+      '-framerate',
+      '15',
+      '-i',
+      path.join(frameDir, 'vid-%03d.png'),
+      '-c:v',
+      'libvpx-vp9',
+      '-b:v',
+      '1M',
+      '-pix_fmt',
+      'yuv420p',
+      webmPath,
+    ]);
+
+    await context.close();
+    expect(fs.existsSync(stripPath)).toBe(true);
+    expect(fs.existsSync(turnPath)).toBe(true);
+    expect(fs.existsSync(webmPath)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test('M8 Systems: cards preview/gold border, weapon evolution, synergies, pickups/breakables & boss intro', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto('/?autostart=1');
+    await page.waitForFunction(() =>
+      Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 5),
+    );
+    await page.evaluate(() => window.__SPIRIT_PACT__!.debugSetTickerPaused(true));
+
+    // 1. m8-pickups.png: breakable crate & small lantern + all 5 pickup types under <30% HP pulse
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      w.enemies.reset();
+      w.breakables.reset();
+      w.pickups.reset();
+      w.hero.hp = 22; // < 30% HP triggers strong Crimson Pill pulse halo
+      const hx = w.hero.x;
+      const hy = w.hero.y;
+      const b0 = w.breakables.alloc();
+      w.breakables.kind[b0] = 0; // crate
+      w.breakables.x[b0] = hx - 110;
+      w.breakables.y[b0] = hy - 35;
+      w.breakables.hp[b0] = 2;
+      const b1 = w.breakables.alloc();
+      w.breakables.kind[b1] = 1; // small lantern
+      w.breakables.x[b1] = hx + 115;
+      w.breakables.y[b1] = hy - 30;
+      w.breakables.hp[b1] = 2;
+
+      const kinds = [0, 1, 2, 3, 4]; // heal_pill, magnet, bomb, stardust, evolve_charm
+      const offsets = [
+        [-140, 60],
+        [-70, 75],
+        [0, 82],
+        [75, 75],
+        [145, 60],
+      ];
+      for (let i = 0; i < kinds.length; i++) {
+        const pid = w.pickups.alloc();
+        w.pickups.kind[pid] = kinds[i]!;
+        w.pickups.x[pid] = hx + offsets[i]![0]!;
+        w.pickups.y[pid] = hy + offsets[i]![1]!;
+        w.pickups.phase[pid] = 0.8;
+      }
+      api.debugStepFrames(2);
+    });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm8-pickups.png') });
+
+    // 2. m8-cards.png: Lv5 + Evolve Charm + partial synergy -> gold borders, preview canvases & link badges
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      w.hero.hp = w.hero.maxHp;
+      w.weapons.w_talisman = 5;
+      w.passives.p_spirit = 1;
+      api.debugGiveEvolveCharm(1);
+      api.debugTriggerLevelUp();
+    });
+    await page.waitForSelector('#levelup-modal.open .upgrade-preview-canvas');
+    await page.waitForTimeout(960); // capture real-atlas impact/flash moment (~0.48 phase of 2s loop)
+    const cardInfo = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('#upgrade-grid .upgrade-card'));
+      return {
+        count: cards.length,
+        canvases: document.querySelectorAll('#upgrade-grid .upgrade-preview-canvas').length,
+        goldCards: document.querySelectorAll('#upgrade-grid .upgrade-card.gold-highlight').length,
+        badges: Array.from(document.querySelectorAll('#upgrade-grid .upgrade-link-badge')).map(
+          (el) => el.textContent,
+        ),
+      };
+    });
+    expect(cardInfo.count).toBe(3);
+    expect(cardInfo.canvases).toBe(3);
+    expect(cardInfo.goldCards).toBeGreaterThanOrEqual(2);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm8-cards.png') });
+
+    // 3. m8-evolve.png: click Evolution A (千符雨) and showcase evolved talisman barrage + evolved kitsune
+    await page.click('#upgrade-card-0');
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      w.enemies.reset();
+      w.pickups.reset();
+      w.breakables.reset();
+      w.projectiles.reset();
+      w.weapons.w_kitsune_ring = 5;
+      w.evolutions.w_kitsune_ring = 'evo_kitsune_nine';
+      w.weaponCooldowns.w_talisman = 0;
+      const hx = w.hero.x;
+      const hy = w.hero.y;
+      const targets = [
+        [240, -70],
+        [265, 5],
+        [240, 80],
+        [-245, -60],
+        [-255, 45],
+      ];
+      for (let i = 0; i < targets.length; i++) {
+        const eid = w.enemies.alloc();
+        if (eid === -1) break;
+        w.enemies.kind[eid] = i % 4;
+        w.enemies.x[eid] = hx + targets[i]![0]!;
+        w.enemies.y[eid] = hy + targets[i]![1]!;
+        w.enemies.prevX[eid] = w.enemies.x[eid]!;
+        w.enemies.prevY[eid] = w.enemies.y[eid]!;
+        w.enemies.maxHp[eid] = 160;
+        w.enemies.hp[eid] = 160;
+        w.enemies.radius[eid] = 14;
+        w.enemies.speed[eid] = 50;
+        w.enemies.alpha[eid] = 1;
+      }
+      api.debugStepFrames(8); // catch mid-flight fan of cyan Thousand Talisman Rain + 9 Nine-Tail orbs
+      // Clear toast cleanly by stepping HUD once after a brief timer drain
+      const toast = document.getElementById('hud-toast');
+      if (toast) toast.classList.remove('visible');
+    });
+    const evoState = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+    expect(evoState.evolutions.w_talisman).toBe('evo_talisman_rain');
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm8-evolve.png') });
+
+    // 4. m8-synergy.png: unlock all 3 synergies + trigger Perfect Dodge afterimage clone & displace hero
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      const w = api.world;
+      w.weapons.w_blade = 1;
+      w.passives.p_haste = 1;
+      w.passives.p_magatama = 1;
+      w.passives.p_bell = 1;
+      api.debugRefreshSynergies();
+      api.debugTriggerPerfectDodge();
+      // Move hero 120px right after triggering perfect dodge so the glowing cyan clone stands visibly to the left
+      w.hero.x += 120;
+      w.hero.prevX = w.hero.x;
+      w.hero.facing = 1;
+      w.bulletTimeRemaining = 0; // keep natural crisp colors for screenshot clarity
+      w.timeScale = 1;
+      api.debugStepFrames(2);
+    });
+    const synState = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+    expect(synState.activeSynergies.length).toBe(3);
+    expect(synState.afterimageCount).toBeGreaterThanOrEqual(1);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm8-synergy.png') });
+
+    // 5. m8-boss-intro.png: 5:00 Boss Aka-Oni 1.5s cinematic intro (dim + ground cracks + calligraphy + timeline)
+    await page.evaluate(() => {
+      const api = window.__SPIRIT_PACT__!;
+      api.world.enemies.reset();
+      api.world.projectiles.reset();
+      api.world.afterimageClones.length = 0;
+      api.debugTriggerBossIntro();
+      api.debugStepFrames(18);
+    });
+    const bossIntroState = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
+    expect(bossIntroState.boss.active).toBe(true);
+    expect(bossIntroState.bossIntroTimer).toBeGreaterThan(0.5);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm8-boss-intro.png') });
+
+    await context.close();
+    expect(errors).toEqual([]);
   });
 });

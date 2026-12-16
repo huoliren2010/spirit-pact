@@ -169,16 +169,35 @@ export function stepBossState(
   } else if (boss.aiState === 'slam_recover') {
     boss.stateTimer -= dt;
     if (boss.stateTimer <= 0) {
-      boss.aiState = 'chase';
-      boss.actionCooldown = boss.phase === 2 ? 1.8 : 2.6;
+      if (boss.phase === 2) {
+        boss.aiState = 'counter_window';
+        boss.stateTimer = 1.15;
+        callbacks.onFireFan(boss.x, boss.y - 20, heroX, heroY, 3);
+      } else {
+        boss.aiState = 'chase';
+        boss.actionCooldown = 2.6;
+      }
     }
   } else if (boss.aiState === 'fan_cast') {
     boss.stateTimer -= dt;
     if (boss.stateTimer <= 0) {
       const fanCount = boss.phase === 2 ? BOSS_ONI.fanCountPhase2 : BOSS_ONI.fanCountPhase1;
       callbacks.onFireFan(boss.x, boss.y - 20, heroX, heroY, fanCount);
+      if (boss.phase === 2) {
+        boss.aiState = 'counter_window';
+        boss.stateTimer = 1.15;
+      } else {
+        boss.aiState = 'chase';
+        boss.actionCooldown = 2.3;
+      }
+    }
+  } else if (boss.aiState === 'counter_window') {
+    boss.vx = 0;
+    boss.vy = 0;
+    boss.stateTimer -= dt;
+    if (boss.stateTimer <= 0) {
       boss.aiState = 'chase';
-      boss.actionCooldown = boss.phase === 2 ? 1.6 : 2.3;
+      boss.actionCooldown = 1.6;
     }
   } else if (boss.aiState === 'summon') {
     boss.stateTimer -= dt;

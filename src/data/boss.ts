@@ -5,7 +5,8 @@ export type BossAiState =
   | 'slam_windup'
   | 'slam_recover'
   | 'fan_cast'
-  | 'summon';
+  | 'summon'
+  | 'counter_window';
 
 export interface BossConfig {
   id: 'b_oni';

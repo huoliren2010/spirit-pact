@@ -48,6 +48,23 @@ export interface Translations {
   shakeLabel: string;
   newEnemyPrefix: string;
   hordeToast: string;
+  healPillToast: string;
+  magnetToast: string;
+  bombToast: string;
+  stardustToast: string;
+  evolveCharmToast: string;
+  synergyUnlockedPrefix: string;
+  evolveSuccessPrefix: string;
+  afterimageToast: string;
+  vortexToast: string;
+  reflowToast: string;
+  wispKingToast: string;
+  bossIntroTitle: string;
+  bossIntroSub: string;
+  victoryTitle: string;
+  victorySub: string;
+  victoryToast: string;
+  timelineNodes: [string, string, string, string];
 }
 
 export const I18N: Record<Language, Translations> = {
@@ -99,6 +116,23 @@ export const I18N: Record<Language, Translations> = {
     shakeLabel: '震屏强度',
     newEnemyPrefix: '新的妖魔出现：',
     hordeToast: '百鬼潮来袭！妖魔大量涌现！',
+    healPillToast: '拾取红丹 · 回复 20% 生命！',
+    magnetToast: '灵力磁铁 · 吸附全图经验！',
+    bombToast: '符咒炸弹 · 净灭妖魔！',
+    stardustToast: '星尘金币 +18',
+    evolveCharmToast: '获得「进化符」· 满级武器可进化！',
+    synergyUnlockedPrefix: '联动觉醒：',
+    evolveSuccessPrefix: '武器进化：',
+    afterimageToast: '残影追击 · 灵影释放齐射！',
+    vortexToast: '风雷聚妖 · 聚拢附近妖魔！',
+    reflowToast: '灵力回流 · +1 HP & 冲刺冷却-0.5s',
+    wispKingToast: '精英降临：赤焰鬼火王（必掉进化符）！',
+    bossIntroTitle: '百鬼大将 · 赤鬼',
+    bossIntroSub: '血月裂地 · 灾厄降临',
+    victoryTitle: '百鬼夜行 · 通关！',
+    victorySub: '黎明破晓，夜市重归安宁',
+    victoryToast: '夜行平定 · 百鬼退散！',
+    timelineNodes: ['鬼火王', '赤鬼', '百鬼潮', '通关'],
   },
   en: {
     gameTitle: 'Spirit Pact: Night Parade',
@@ -148,5 +182,22 @@ export const I18N: Record<Language, Translations> = {
     shakeLabel: 'Screen Shake',
     newEnemyPrefix: 'New Yokai Spotted: ',
     hordeToast: 'Night Parade Surge!',
+    healPillToast: 'Crimson Pill · +20% HP!',
+    magnetToast: 'Spirit Magnet · Pulling All XP!',
+    bombToast: 'Talisman Bomb · Area Purge!',
+    stardustToast: 'Stardust Coin +18',
+    evolveCharmToast: 'Evolve Charm Obtained!',
+    synergyUnlockedPrefix: 'Synergy Active: ',
+    evolveSuccessPrefix: 'Weapon Evolved: ',
+    afterimageToast: 'Afterimage Volley Fired!',
+    vortexToast: 'Wind-Thunder Pull!',
+    reflowToast: 'Spirit Reflow: +1 HP & -0.5s Dash CD',
+    wispKingToast: 'Elite: Crimson Wisp King (Drops Evolve Charm)!',
+    bossIntroTitle: 'Oni Warlord · Aka-Oni',
+    bossIntroSub: 'The Earth Splits Beneath Blood Moon',
+    victoryTitle: 'Night Parade Cleared!',
+    victorySub: 'Dawn breaks over the shrine market.',
+    victoryToast: 'Night Parade Vanquished!',
+    timelineNodes: ['Wisp King', 'Aka-Oni', 'Surge', 'Clear'],
   },
 };

@@ -9,12 +9,20 @@ import {
   type SaveData,
   type ShopUpgradeId,
 } from '../data/save.ts';
-import { PASSIVES, WEAPONS, type PassiveId, type WeaponId } from '../data/weapons.ts';
+import {
+  EVOLUTIONS,
+  PASSIVES,
+  SYNERGIES,
+  WEAPONS,
+  type PassiveId,
+  type WeaponId,
+} from '../data/weapons.ts';
 import type { ViewportMetrics } from '../render/pixiApp.ts';
 import { isHeroInvulnerable } from '../sim/heroSim.ts';
 import { combineInputAxes, type NormalizedInput, type RawInputAxes } from '../sim/input.ts';
 import type { UpgradeOption } from '../sim/progression.ts';
 import type { GamePhase, WorldSimState } from '../sim/worldSim.ts';
+import { drawUpgradePreviewFrame, preloadCardPreviewAssets } from './cardPreview.ts';
 
 export type AppScreen = 'title' | 'charselect' | 'shop' | 'game';
 
@@ -47,6 +55,12 @@ export class HudAndInputController {
   private readonly gameHud: HTMLElement;
 
   private readonly xpFillEl: HTMLElement;
+  private readonly timelineFillEl: HTMLElement;
+  private readonly timelineNodeEls: HTMLElement[] = [];
+  private readonly timelineLabelEls: HTMLElement[] = [];
+  private readonly bossIntroBanner: HTMLElement;
+  private readonly bossIntroTitleEl: HTMLElement;
+  private readonly bossIntroSubEl: HTMLElement;
   private readonly bossBarWrap: HTMLElement;
   private readonly bossBarName: HTMLElement;
   private readonly bossBarPhase: HTMLElement;
@@ -107,6 +121,8 @@ export class HudAndInputController {
   private cachedBossPct = '';
   private cachedBossPhase = 1;
   private lastTelemetryAt = 0;
+  private previewRafId: number | null = null;
+  private previewCanvases: Array<{ canvas: HTMLCanvasElement; opt: UpgradeOption }> = [];
 
   constructor(
     root: HTMLElement,
@@ -132,6 +148,15 @@ export class HudAndInputController {
         <div class="hud-top-area">
           <div class="xp-bar-wrap">
             <div class="xp-bar-fill" id="xp-bar-fill"></div>
+          </div>
+          <div class="timeline-wrap" id="timeline-wrap">
+            <div class="timeline-track">
+              <div class="timeline-fill" id="timeline-fill"></div>
+              <div class="timeline-node" data-sec="120" style="left:20%"><span class="tl-dot"></span><span class="tl-lbl" id="tl-lbl-0">2:00 鬼火王</span></div>
+              <div class="timeline-node" data-sec="300" style="left:50%"><span class="tl-dot"></span><span class="tl-lbl" id="tl-lbl-1">5:00 赤鬼</span></div>
+              <div class="timeline-node" data-sec="480" style="left:80%"><span class="tl-dot"></span><span class="tl-lbl" id="tl-lbl-2">8:00 百鬼潮</span></div>
+              <div class="timeline-node" data-sec="600" style="left:100%"><span class="tl-dot"></span><span class="tl-lbl" id="tl-lbl-3">10:00 通关</span></div>
+            </div>
           </div>
           <div class="boss-bar-wrap hidden" id="boss-bar-wrap">
             <div class="boss-bar-head">
@@ -173,6 +198,12 @@ export class HudAndInputController {
             </div>
           </div>
           <div class="hud-toast" id="hud-toast"></div>
+        </div>
+
+        <div class="boss-intro-banner hidden" id="boss-intro-banner">
+          <div class="boss-intro-seal">鬼</div>
+          <div class="boss-intro-title" id="boss-intro-title">百鬼大将 · 赤鬼</div>
+          <div class="boss-intro-sub" id="boss-intro-sub">血月裂地 · 灾厄降临</div>
         </div>
 
         <div class="hud-bottom">
@@ -273,6 +304,16 @@ export class HudAndInputController {
     this.gameHud = this.requireEl('#game-hud');
 
     this.xpFillEl = this.requireEl('#xp-bar-fill');
+    this.timelineFillEl = this.requireEl('#timeline-fill');
+    this.root.querySelectorAll<HTMLElement>('.timeline-node').forEach((el) => {
+      this.timelineNodeEls.push(el);
+    });
+    for (let i = 0; i < 4; i++) {
+      this.timelineLabelEls.push(this.requireEl(`#tl-lbl-${i}`));
+    }
+    this.bossIntroBanner = this.requireEl('#boss-intro-banner');
+    this.bossIntroTitleEl = this.requireEl('#boss-intro-title');
+    this.bossIntroSubEl = this.requireEl('#boss-intro-sub');
     this.bossBarWrap = this.requireEl('#boss-bar-wrap');
     this.bossBarName = this.requireEl('#boss-bar-name');
     this.bossBarPhase = this.requireEl('#boss-bar-phase');
@@ -305,6 +346,7 @@ export class HudAndInputController {
     this.finalStardustEl = this.requireEl('#final-stardust');
 
     this.bindEvents();
+    preloadCardPreviewAssets();
     this.renderFrontEndScreens();
     this.applyScreenVisibility();
     this.applyTranslations();
@@ -541,6 +583,14 @@ export class HudAndInputController {
     this.requireEl('#restart-btn').textContent = t.oneClickRestart;
     this.requireEl('#btn-gameover-title').textContent = t.returnTitle;
     this.bossBarName.textContent = t.bossName;
+    this.bossIntroTitleEl.textContent = t.bossIntroTitle;
+    this.bossIntroSubEl.textContent = t.bossIntroSub;
+    const nodeTimes = ['2:00', '5:00', '8:00', '10:00'];
+    for (let i = 0; i < 4; i++) {
+      if (this.timelineLabelEls[i]) {
+        this.timelineLabelEls[i]!.textContent = `${nodeTimes[i]} ${t.timelineNodes[i]}`;
+      }
+    }
   }
 
   private unlockAudioOnce(): void {
@@ -753,25 +803,56 @@ export class HudAndInputController {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
+  private stopCardPreviews(): void {
+    if (this.previewRafId !== null) {
+      cancelAnimationFrame(this.previewRafId);
+      this.previewRafId = null;
+    }
+    this.previewCanvases = [];
+  }
+
   private renderUpgradeCards(choices: UpgradeOption[]): void {
+    this.stopCardPreviews();
     this.upgradeGrid.innerHTML = '';
     choices.forEach((opt, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'upgrade-card';
+      btn.className = `upgrade-card${opt.goldBorder ? ' gold-highlight' : ''}`;
       btn.id = `upgrade-card-${idx}`;
       btn.setAttribute('data-testid', `upgrade-card-${idx}`);
       btn.innerHTML = `
-        <span class="upgrade-tag">${opt.tag}</span>
+        <canvas class="upgrade-preview-canvas" width="220" height="74"></canvas>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="upgrade-tag">${opt.tag}</span>
+          ${opt.linkBadge ? `<span class="upgrade-link-badge">${opt.linkBadge}</span>` : ''}
+        </div>
         <div class="upgrade-name">${opt.name}</div>
         <div class="upgrade-desc">${opt.description}</div>
       `;
+      const canvas = btn.querySelector('canvas');
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) drawUpgradePreviewFrame(ctx, opt, 0.4, 220, 74);
+        this.previewCanvases.push({ canvas, opt });
+      }
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.callbacks.onSelectUpgrade(idx);
       });
       this.upgradeGrid.appendChild(btn);
     });
+
+    const startMs = performance.now();
+    const tickPreview = (now: number): void => {
+      if (this.previewCanvases.length === 0) return;
+      const tSec = (now - startMs) / 1000;
+      for (const item of this.previewCanvases) {
+        const ctx = item.canvas.getContext('2d');
+        if (ctx) drawUpgradePreviewFrame(ctx, item.opt, tSec, 220, 74);
+      }
+      this.previewRafId = requestAnimationFrame(tickPreview);
+    };
+    this.previewRafId = requestAnimationFrame(tickPreview);
   }
 
   updateHud(world: WorldSimState, _metrics: ViewportMetrics, frameDt: number): void {
@@ -835,7 +916,15 @@ export class HudAndInputController {
     if (timeText !== this.cachedTimer) {
       this.cachedTimer = timeText;
       this.timerEl.textContent = timeText;
+      const tlPct = `${Math.max(0, Math.min(100, (world.elapsedSec / 600) * 100)).toFixed(1)}%`;
+      this.timelineFillEl.style.width = tlPct;
+      for (const node of this.timelineNodeEls) {
+        const sec = Number.parseFloat(node.dataset.sec ?? '0');
+        node.classList.toggle('reached', world.elapsedSec >= sec);
+      }
     }
+
+    this.bossIntroBanner.classList.toggle('hidden', world.bossIntroTimer <= 0);
 
     const now = performance.now();
     if (now - this.lastTelemetryAt > 125) {
@@ -848,26 +937,44 @@ export class HudAndInputController {
       }
     }
 
-    const loadoutKey = `${world.weapons.w_talisman}-${world.weapons.w_blade}-${world.weapons.w_kitsune_ring}-${world.passives.p_spirit}-${world.passives.p_haste}-${world.passives.p_magatama}-${world.passives.p_bell}-${world.passives.p_fan}`;
+    const evoKey = `${world.evolutions.w_talisman ?? ''}-${world.evolutions.w_blade ?? ''}-${world.evolutions.w_kitsune_ring ?? ''}`;
+    const synKey = world.activeSynergies.join(',');
+    const loadoutKey = `${world.weapons.w_talisman}-${world.weapons.w_blade}-${world.weapons.w_kitsune_ring}-${world.passives.p_spirit}-${world.passives.p_haste}-${world.passives.p_magatama}-${world.passives.p_bell}-${world.passives.p_fan}-${evoKey}-${synKey}-${world.evolveCharms}-${this.save.language}`;
     if (loadoutKey !== this.cachedLoadout) {
       this.cachedLoadout = loadoutKey;
+      const lang = this.save.language;
       const wIds: WeaponId[] = ['w_talisman', 'w_blade', 'w_kitsune_ring'];
       const pIds: PassiveId[] = ['p_spirit', 'p_haste', 'p_magatama', 'p_bell', 'p_fan'];
       const wHtml = wIds
         .filter((wid) => world.weapons[wid] > 0)
-        .map(
-          (wid) =>
-            `<span class="loadout-chip">${WEAPONS[wid].name} Lv.${world.weapons[wid]}</span>`,
-        )
+        .map((wid) => {
+          const evoId = world.evolutions[wid];
+          if (evoId) {
+            const evoName = lang === 'en' ? EVOLUTIONS[evoId].nameEn : EVOLUTIONS[evoId].name;
+            return `<span class="loadout-chip evolved">★ ${evoName}</span>`;
+          }
+          const wName = lang === 'en' ? WEAPONS[wid].nameEn : WEAPONS[wid].name;
+          return `<span class="loadout-chip">${wName} Lv.${world.weapons[wid]}</span>`;
+        })
         .join('');
       const pHtml = pIds
         .filter((pid) => world.passives[pid] > 0)
-        .map(
-          (pid) =>
-            `<span class="loadout-chip passive">${PASSIVES[pid].name} Lv.${world.passives[pid]}</span>`,
-        )
+        .map((pid) => {
+          const pName = lang === 'en' ? PASSIVES[pid].nameEn : PASSIVES[pid].name;
+          return `<span class="loadout-chip passive">${pName} Lv.${world.passives[pid]}</span>`;
+        })
         .join('');
-      this.loadoutEl.innerHTML = wHtml + pHtml;
+      const sHtml = world.activeSynergies
+        .map((sid) => {
+          const sName = lang === 'en' ? SYNERGIES[sid].nameEn : SYNERGIES[sid].name;
+          return `<span class="loadout-chip synergy">✦ ${sName}</span>`;
+        })
+        .join('');
+      const cHtml =
+        world.evolveCharms > 0
+          ? `<span class="loadout-chip synergy">◈ ${lang === 'en' ? 'Charm' : '进化符'} ×${world.evolveCharms}</span>`
+          : '';
+      this.loadoutEl.innerHTML = wHtml + pHtml + sHtml + cHtml;
     }
 
     const dashReadyLabel = this.isTouchPrimary ? '⚡' : 'SPACE';
@@ -900,10 +1007,17 @@ export class HudAndInputController {
         this.renderUpgradeCards(world.pendingUpgradeChoices);
         this.levelUpModal.classList.add('open');
       } else {
+        this.stopCardPreviews();
         this.levelUpModal.classList.remove('open');
       }
       this.chestModal.classList.toggle('open', world.phase === 'chest');
       if (world.phase === 'gameover') {
+        const t = this.t();
+        const goTitle = this.requireEl('#gameover-title');
+        const goSub = this.requireEl('#gameover-sub');
+        goTitle.textContent = world.victory ? t.victoryTitle : t.gameOverTitle;
+        goTitle.style.color = world.victory ? '#ffd36b' : '#ff3d6e';
+        goSub.textContent = world.victory ? t.victorySub : t.gameOverSub;
         this.finalTimeEl.textContent = timeText;
         this.finalKillsEl.textContent = String(world.kills);
         this.finalLevelEl.textContent = `Lv.${world.level}`;

@@ -17,11 +17,15 @@ export interface WavePhase {
 }
 
 export const ELITE_START_SEC = 90; // 1:30
+export const WISP_KING_TIME_SEC = 120; // 2:00 赤焰鬼火王
+export const HORDE_8M_SEC = 480; // 8:00 百鬼潮 (30s)
+export const VICTORY_TIME_SEC = 600; // 10:00 通关
 export const ELITE_SPAWN_CHANCE = 0.085;
 
 export const HORDE_WINDOWS: ReadonlyArray<{ startSec: number; endSec: number }> = [
   { startSec: 150, endSec: 170 }, // 2:30 百鬼潮 (20s)
   { startSec: 420, endSec: 440 }, // 7:00 百鬼潮 (20s)
+  { startSec: 480, endSec: 510 }, // 8:00 百鬼潮 (30s)
 ];
 
 export const WAVE_PHASES: WavePhase[] = [

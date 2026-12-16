@@ -12,10 +12,12 @@ import { ENEMY_LIST } from '../data/enemies.ts';
 import { computeWeaponStats } from '../data/weapons.ts';
 import { clamp, lerp } from '../sim/math.ts';
 import {
+  MAX_BREAKABLES,
   MAX_DAMAGE_NUMBERS,
   MAX_DEATH_BURSTS,
   MAX_ENEMIES,
   MAX_GEMS,
+  MAX_PICKUPS,
   MAX_PROJECTILES,
   MAX_SHARDS,
   PROJ_BLADE,
@@ -47,7 +49,7 @@ const FOX_LV_TINTS = [0xffffff, 0x7dd3fc, 0xffd36b, 0xff7a59, 0xff3d6e] as const
 
 function packRgbaTint(rgb: number, alpha01: number): number {
   const a = Math.max(0, Math.min(255, Math.round(alpha01 * 255)));
-  return (rgb & 0xffffff) | (a << 24);
+  return ((rgb & 0xffffff) | (a << 24)) >>> 0;
 }
 
 export class CombatRenderer {
@@ -73,8 +75,14 @@ export class CombatRenderer {
   private readonly shadowTex: Texture;
   private readonly shardTex: Texture;
   private readonly auraRingTex: Texture;
+  private readonly softGlowTex: Texture;
   private readonly bossNormalTex: Texture;
   private readonly bossFlashTex: Texture;
+  private readonly crateTex: Texture;
+  private readonly crateFlashTex: Texture;
+  private readonly smallLanternTex: Texture;
+  private readonly smallLanternFlashTex: Texture;
+  private readonly pickupTexs: Texture[];
 
   private readonly enemyShadowPool: Particle[] = [];
   private readonly enemyPool: Particle[] = [];
@@ -82,16 +90,25 @@ export class CombatRenderer {
   private readonly shardPool: Particle[] = [];
   private readonly projPool: Particle[] = [];
   private readonly foxfirePool: Particle[] = [];
+  private readonly bladeRingPool: Particle[] = [];
   private readonly eliteRingSprites: Sprite[] = [];
   private readonly burstSprites: Sprite[] = [];
   private readonly damageTexts: BitmapText[] = [];
   private readonly levelUpRingSprite: Sprite;
   private readonly deathWhiteFlashGfx = new Graphics();
+  private readonly synergyFxGfx = new Graphics();
 
   private readonly bossShadow: Sprite;
   private readonly bossSprite: Sprite;
   private readonly bossPhaseAura = new Graphics();
   private readonly chestGfx = new Graphics();
+  private readonly breakableSprites: Sprite[] = [];
+  private readonly breakableShadows: Sprite[] = [];
+  private readonly breakableGlows: Sprite[] = [];
+  private readonly pickupSprites: Sprite[] = [];
+  private readonly pickupShadows: Sprite[] = [];
+  private readonly pickupGlows: Sprite[] = [];
+  private readonly pickupPulseGfx = new Graphics();
 
   private static fontInstalled = false;
 
@@ -131,8 +148,20 @@ export class CombatRenderer {
     this.shadowTex = req('soft_shadow');
     this.shardTex = req('fx_shard');
     this.auraRingTex = req('aura_ring');
+    this.softGlowTex = req('soft_glow');
     this.bossNormalTex = req('boss_oni');
     this.bossFlashTex = req('boss_oni_flash');
+    this.crateTex = req('prop_crate');
+    this.crateFlashTex = req('prop_crate_flash');
+    this.smallLanternTex = req('prop_small_lantern');
+    this.smallLanternFlashTex = req('prop_small_lantern_flash');
+    this.pickupTexs = [
+      req('pickup_heal_pill'),
+      req('pickup_magnet'),
+      req('pickup_bomb'),
+      req('pickup_stardust'),
+      req('pickup_evolve_charm'),
+    ];
 
     const sharedTex = this.enemyPairs[0]!.normal;
 
@@ -210,10 +239,20 @@ export class CombatRenderer {
       );
     }
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 16; i++) {
       this.foxfirePool.push(
         new Particle({
           texture: this.foxfireTex,
+          anchorX: 0.5,
+          anchorY: 0.5,
+        }),
+      );
+    }
+
+    for (let i = 0; i < 10; i++) {
+      this.bladeRingPool.push(
+        new Particle({
+          texture: this.bladeTex,
           anchorX: 0.5,
           anchorY: 0.5,
         }),
@@ -237,6 +276,54 @@ export class CombatRenderer {
       this.burstSprites.push(s);
     }
 
+    for (let i = 0; i < MAX_BREAKABLES; i++) {
+      const sh = new Sprite(this.shadowTex);
+      sh.anchor.set(0.5);
+      sh.scale.set(0.72, 0.55);
+      sh.alpha = 0.68;
+      sh.visible = false;
+      this.vfxLayer.addChild(sh);
+      this.breakableShadows.push(sh);
+
+      const gl = new Sprite(this.softGlowTex);
+      gl.anchor.set(0.5);
+      gl.tint = 0xff9f43;
+      gl.alpha = 0.28;
+      gl.visible = false;
+      this.vfxLayer.addChild(gl);
+      this.breakableGlows.push(gl);
+
+      const sp = new Sprite(this.crateTex);
+      sp.anchor.set(0.5, 0.88);
+      sp.visible = false;
+      this.vfxLayer.addChild(sp);
+      this.breakableSprites.push(sp);
+    }
+
+    for (let i = 0; i < MAX_PICKUPS; i++) {
+      const sh = new Sprite(this.shadowTex);
+      sh.anchor.set(0.5);
+      sh.scale.set(0.45, 0.36);
+      sh.alpha = 0.62;
+      sh.visible = false;
+      this.vfxLayer.addChild(sh);
+      this.pickupShadows.push(sh);
+
+      const gl = new Sprite(this.softGlowTex);
+      gl.anchor.set(0.5);
+      gl.visible = false;
+      this.vfxLayer.addChild(gl);
+      this.pickupGlows.push(gl);
+
+      const sp = new Sprite(this.pickupTexs[0]!);
+      sp.anchor.set(0.5);
+      sp.visible = false;
+      this.vfxLayer.addChild(sp);
+      this.pickupSprites.push(sp);
+    }
+
+    this.vfxLayer.addChild(this.pickupPulseGfx);
+    this.vfxLayer.addChild(this.synergyFxGfx);
     this.vfxLayer.addChild(this.deathWhiteFlashGfx);
 
     for (let i = 0; i < 64; i++) {
@@ -291,6 +378,7 @@ export class CombatRenderer {
     this.renderEnemiesAndTelegraphs(world, alpha, cullMinX, cullMaxX, cullMinY, cullMaxY);
     this.renderGemsAndShards(world, alpha, cullMinX, cullMaxX, cullMinY, cullMaxY);
     this.renderProjectilesAndFoxfire(world, alpha, cullMinX, cullMaxX, cullMinY, cullMaxY);
+    this.renderBreakablesAndPickups(world, cullMinX, cullMaxX, cullMinY, cullMaxY);
     this.renderBossAndChest(world, alpha);
     this.renderVfx(world, alpha, cullMinX, cullMaxX, cullMinY, cullMaxY);
   }
@@ -331,7 +419,9 @@ export class CombatRenderer {
 
       const isElite = e.isElite[id] === 1;
       const isMini = e.isMini[id] === 1;
-      const sizeMult = def.sizeScale * (isElite ? 1.3 : isMini ? 0.68 : 1.0);
+      const isCharmDropper = e.isCharmDropper[id] === 1;
+      const sizeMult =
+        def.sizeScale * (isCharmDropper ? 1.85 : isElite ? 1.3 : isMini ? 0.68 : 1.0);
       const baseScale = texSpec.scale * sizeMult;
 
       let squashX = 1;
@@ -527,6 +617,7 @@ export class CombatRenderer {
       const pt = this.projPool[visCount++]!;
       const kind = pPool.kind[id]!;
       const lv = clamp(pPool.level[id]!, 1, 5);
+      const evoTag = pPool.evoTag[id]!;
       pt.texture =
         kind === PROJ_TALISMAN
           ? this.talismanTex
@@ -539,11 +630,24 @@ export class CombatRenderer {
       let scale = 1;
       let tintRgb = 0xffffff;
       if (kind === PROJ_TALISMAN) {
-        scale = 1 + (lv - 1) * 0.14 + (lv === 5 ? 0.08 : 0);
-        tintRgb = TALISMAN_LV_TINTS[lv - 1] ?? 0xffffff;
+        if (evoTag === 1) {
+          scale = 1.38;
+          tintRgb = 0x70f8ff;
+        } else if (evoTag === 2) {
+          scale = 1.9;
+          tintRgb = 0xf0abfc;
+        } else {
+          scale = 1 + (lv - 1) * 0.14 + (lv === 5 ? 0.08 : 0);
+          tintRgb = TALISMAN_LV_TINTS[lv - 1] ?? 0xffffff;
+        }
       } else if (kind === PROJ_BLADE) {
-        scale = 0.95 + (lv - 1) * 0.16 + (lv === 5 ? 0.1 : 0);
-        tintRgb = BLADE_LV_TINTS[lv - 1] ?? 0xffffff;
+        if (evoTag === 3) {
+          scale = 1.72;
+          tintRgb = 0xffe875;
+        } else {
+          scale = 0.95 + (lv - 1) * 0.16 + (lv === 5 ? 0.1 : 0);
+          tintRgb = BLADE_LV_TINTS[lv - 1] ?? 0xffffff;
+        }
       }
 
       pt.x = rx;
@@ -555,14 +659,48 @@ export class CombatRenderer {
       list[visCount - 1] = pt;
     }
 
+    const hx = lerp(world.hero.prevX, world.hero.x, alpha);
+    const hy = lerp(world.hero.prevY, world.hero.y, alpha) - 42;
+
+    if (world.weapons.w_blade > 0 && world.evolutions.w_blade === 'evo_blade_ring') {
+      const bStats = computeWeaponStats(
+        'w_blade',
+        world.weapons.w_blade,
+        world.passives,
+        'evo_blade_ring',
+      );
+      const count = Math.min(bStats.count, this.bladeRingPool.length);
+      for (let k = 0; k < count; k++) {
+        const ang = world.bladeRingAngle + (k / count) * Math.PI * 2;
+        const bp = this.bladeRingPool[k]!;
+        bp.x = hx + Math.cos(ang) * bStats.speedOrRadius;
+        bp.y = hy + Math.sin(ang) * bStats.speedOrRadius;
+        bp.scaleX = 1.48;
+        bp.scaleY = 1.48;
+        bp.tint = packRgbaTint(0x3df5ff, 1);
+        bp.rotation = ang + Math.PI * 0.5;
+        list[visCount++] = bp;
+      }
+    }
+
     const foxLv = world.weapons.w_kitsune_ring;
     if (foxLv > 0) {
-      const stats = computeWeaponStats('w_kitsune_ring', foxLv, world.passives);
-      const hx = lerp(world.hero.prevX, world.hero.x, alpha);
-      const hy = lerp(world.hero.prevY, world.hero.y, alpha) - 42;
+      const evoFox = world.evolutions.w_kitsune_ring;
+      const stats = computeWeaponStats('w_kitsune_ring', foxLv, world.passives, evoFox);
       const count = Math.min(stats.count, this.foxfirePool.length);
-      const fScale = 0.9 + (foxLv - 1) * 0.15 + (foxLv === 5 ? 0.1 : 0);
-      const fTint = packRgbaTint(FOX_LV_TINTS[clamp(foxLv, 1, 5) - 1] ?? 0xffffff, 1);
+      const fScale =
+        evoFox === 'evo_kitsune_nine'
+          ? 2.05
+          : evoFox === 'evo_kitsune_thunder'
+            ? 1.55
+            : 0.9 + (foxLv - 1) * 0.15 + (foxLv === 5 ? 0.1 : 0);
+      const fTintColor =
+        evoFox === 'evo_kitsune_nine'
+          ? 0xff8095
+          : evoFox === 'evo_kitsune_thunder'
+            ? 0xd8b4fe
+            : FOX_LV_TINTS[clamp(foxLv, 1, 5) - 1] ?? 0xffffff;
+      const fTint = packRgbaTint(fTintColor, 1);
 
       for (let k = 0; k < count; k++) {
         const ang = world.foxfireAngle + (k / count) * Math.PI * 2;
@@ -579,6 +717,187 @@ export class CombatRenderer {
 
     list.length = visCount;
     this.projectileLayer.update();
+
+    this.synergyFxGfx.clear();
+    if (world.weapons.w_kitsune_ring > 0 && world.evolutions.w_kitsune_ring === 'evo_kitsune_nine') {
+      const stats = computeWeaponStats(
+        'w_kitsune_ring',
+        world.weapons.w_kitsune_ring,
+        world.passives,
+        'evo_kitsune_nine',
+      );
+      const count = Math.min(stats.count, this.foxfirePool.length);
+      const r = stats.speedOrRadius * 1.15;
+      this.synergyFxGfx.circle(hx, hy, r).stroke({ width: 2.5, color: 0xff4d6d, alpha: 0.42 });
+      for (let k = 0; k < count; k++) {
+        const ang = world.foxfireAngle + (k / count) * Math.PI * 2;
+        const fx = hx + Math.cos(ang) * r;
+        const fy = hy + Math.sin(ang) * r;
+        this.synergyFxGfx
+          .circle(fx, fy, 20)
+          .fill({ color: 0xff3d6e, alpha: 0.34 })
+          .circle(fx, fy, 11)
+          .fill({ color: 0xff9eb5, alpha: 0.52 });
+      }
+    }
+    // Chain lightning arcs (Thunder Kitsune)
+    for (const arc of world.chainLightningArcs) {
+      const a = clamp(arc.life / 0.14, 0, 1);
+      const mx = (arc.x1 + arc.x2) * 0.5 + (arc.y2 - arc.y1) * 0.15;
+      const my = (arc.y1 + arc.y2) * 0.5 - (arc.x2 - arc.x1) * 0.15;
+      this.synergyFxGfx
+        .moveTo(arc.x1, arc.y1)
+        .lineTo(mx, my)
+        .lineTo(arc.x2, arc.y2)
+        .stroke({ width: 3.5, color: 0xc084fc, alpha: a * 0.9 })
+        .moveTo(arc.x1, arc.y1)
+        .lineTo(mx, my)
+        .lineTo(arc.x2, arc.y2)
+        .stroke({ width: 1.5, color: 0xffffff, alpha: a });
+    }
+    // Wind-Thunder Vortex pulse
+    if (world.vortexPulseTimer > 0) {
+      const vt = 1 - world.vortexPulseTimer / 0.55;
+      const vr = 340 * (1 - vt * 0.72);
+      this.synergyFxGfx
+        .circle(hx, hy + 18, vr)
+        .stroke({ width: 4, color: 0x3df5ff, alpha: (1 - vt) * 0.8 })
+        .circle(hx, hy + 18, vr * 0.65)
+        .stroke({ width: 2.5, color: 0xc084fc, alpha: (1 - vt) * 0.65 });
+    }
+    // Afterimage Volley clones (clear shrine-maiden silhouette with cyan spirit glow)
+    for (const cl of world.afterimageClones) {
+      const ca = clamp(cl.life / cl.maxLife, 0, 1);
+      const f = cl.facing;
+      this.synergyFxGfx
+        .ellipse(cl.x, cl.y + 2, 20, 7)
+        .fill({ color: 0x3df5ff, alpha: ca * 0.45 })
+        .circle(cl.x, cl.y - 44, 34)
+        .stroke({ width: 2.4, color: 0x3df5ff, alpha: ca * 0.85 })
+        // Hakama skirt
+        .poly([cl.x - 13, cl.y - 42, cl.x + 13, cl.y - 42, cl.x + 18, cl.y - 6, cl.x - 18, cl.y - 6])
+        .fill({ color: 0x3df5ff, alpha: ca * 0.65 })
+        // Torso
+        .roundRect(cl.x - 10, cl.y - 68, 20, 26, 5)
+        .fill({ color: 0xe0f2fe, alpha: ca * 0.8 })
+        // Head + ponytail
+        .circle(cl.x, cl.y - 82, 13)
+        .fill({ color: 0xbae6fd, alpha: ca * 0.85 })
+        .ellipse(cl.x - f * 15, cl.y - 76, 7, 14)
+        .fill({ color: 0x3df5ff, alpha: ca * 0.72 });
+    }
+  }
+
+  private renderBreakablesAndPickups(
+    world: WorldSimState,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): void {
+    const bk = world.breakables;
+    let bkVis = 0;
+    for (let i = 0; i < bk.activeCount; i++) {
+      const id = bk.activeIds[i]!;
+      const bx = bk.x[id]!;
+      const by = bk.y[id]!;
+      if (bx < minX || bx > maxX || by < minY || by > maxY) continue;
+      if (bkVis >= this.breakableSprites.length) break;
+
+      const idx = bkVis++;
+      const sp = this.breakableSprites[idx]!;
+      const sh = this.breakableShadows[idx]!;
+      const gl = this.breakableGlows[idx]!;
+      const isFlash = bk.flashTimer[id]! > 0;
+      const isCrate = bk.kind[id] === 0;
+      const damaged = bk.hp[id]! <= 1;
+
+      sh.visible = true;
+      sh.position.set(bx, by + 2);
+      sh.scale.set(isCrate ? 0.78 : 0.56, isCrate ? 0.55 : 0.44);
+
+      if (isCrate) {
+        gl.visible = false;
+        sp.texture = isFlash ? this.crateFlashTex : this.crateTex;
+        sp.anchor.set(0.5, 0.88);
+        sp.position.set(bx, by);
+        sp.scale.set(0.62);
+        sp.tint = isFlash ? 0xffffff : damaged ? 0xffe0b2 : 0xffffff;
+      } else {
+        // Hand-drawn small paper lantern gently swaying above its shadow
+        const sway = Math.sin(bk.phase[id]!) * 2.0;
+        const bob = Math.cos(bk.phase[id]! * 1.4) * 1.5;
+        gl.visible = true;
+        gl.position.set(bx + sway, by - 18 + bob);
+        gl.scale.set(0.62 + Math.sin(bk.phase[id]! * 1.7) * 0.06);
+        gl.tint = 0xff8a3d;
+        gl.alpha = 0.42;
+
+        sp.texture = isFlash ? this.smallLanternFlashTex : this.smallLanternTex;
+        sp.anchor.set(0.5, 0.88);
+        sp.position.set(bx + sway, by - 4 + bob);
+        sp.scale.set(0.92);
+        sp.tint = isFlash ? 0xffffff : damaged ? 0xffb38a : 0xffffff;
+      }
+      sp.visible = true;
+    }
+    for (let i = bkVis; i < this.breakableSprites.length; i++) {
+      this.breakableSprites[i]!.visible = false;
+      this.breakableShadows[i]!.visible = false;
+      this.breakableGlows[i]!.visible = false;
+    }
+
+    const pk = world.pickups;
+    this.pickupPulseGfx.clear();
+    const lowHp = world.hero.hp < world.hero.maxHp * 0.3;
+    const PICKUP_GLOW_COLORS = [0xff3b5c, 0x3df5ff, 0xff8c24, 0xffd36b, 0xc084fc];
+    let pkVis = 0;
+
+    for (let i = 0; i < pk.activeCount; i++) {
+      const id = pk.activeIds[i]!;
+      const px = pk.x[id]!;
+      const py = pk.y[id]!;
+      if (px < minX || px > maxX || py < minY || py > maxY) continue;
+      if (pkVis >= this.pickupSprites.length) break;
+
+      const idx = pkVis++;
+      const kind = clamp(pk.kind[id]!, 0, 4);
+      const ph = pk.phase[id]!;
+      const bobY = py - 14 + Math.sin(ph) * 4.5;
+
+      const sh = this.pickupShadows[idx]!;
+      sh.visible = true;
+      sh.position.set(px, py + 3);
+      sh.scale.set(0.44 - Math.sin(ph) * 0.04, 0.34);
+
+      const gl = this.pickupGlows[idx]!;
+      gl.visible = true;
+      gl.position.set(px, bobY);
+      const isHeal = kind === 0;
+      const pulse = isHeal && lowHp ? 1 + Math.sin(ph * 3.4) * 0.32 : 1 + Math.sin(ph * 1.6) * 0.1;
+      gl.tint = PICKUP_GLOW_COLORS[kind]!;
+      gl.scale.set((isHeal && lowHp ? 0.62 : 0.42) * pulse);
+      gl.alpha = isHeal && lowHp ? 0.68 : 0.4;
+
+      if (isHeal && lowHp) {
+        const ringR = 21 * pulse;
+        this.pickupPulseGfx
+          .circle(px, bobY, ringR)
+          .stroke({ width: 2.2, color: 0xff758f, alpha: 0.78 });
+      }
+
+      const sp = this.pickupSprites[idx]!;
+      sp.visible = true;
+      sp.texture = this.pickupTexs[kind]!;
+      sp.position.set(px, bobY);
+      sp.scale.set(isHeal && lowHp ? 0.72 * (1 + Math.sin(ph * 3.4) * 0.08) : 0.68);
+      sp.rotation = kind === 4 ? Math.sin(ph * 0.8) * 0.08 : 0;
+    }
+    for (let i = pkVis; i < this.pickupSprites.length; i++) {
+      this.pickupSprites[i]!.visible = false;
+      this.pickupShadows[i]!.visible = false;
+      this.pickupGlows[i]!.visible = false;
+    }
   }
 
   private renderBossAndChest(world: WorldSimState, alpha: number): void {
@@ -604,6 +923,7 @@ export class CombatRenderer {
 
       const flash = world.boss.flashTimer > 0;
       this.bossSprite.texture = flash ? this.bossFlashTex : this.bossNormalTex;
+      this.bossSprite.tint = flash ? 0xffffff : world.boss.phase === 2 ? 0xff5a7a : 0xffffff;
 
       let bob = Math.sin(world.boss.bobPhase) * 4;
       let rot = Math.sin(world.boss.bobPhase * 0.5) * 0.04;
@@ -611,7 +931,38 @@ export class CombatRenderer {
       let sx = BOSS_SCALE * facing * pop;
       let sy = BOSS_SCALE * pop;
 
-      if (world.boss.aiState === 'slam_windup') {
+      if (world.bossIntroTimer > 0) {
+        const it = clamp(1 - world.bossIntroTimer / 1.5, 0, 1);
+        const dropOffset = (1 - Math.min(1, it * 3)) * 90;
+        bob -= dropOffset;
+        // Darken arena & draw vivid glowing crimson-gold ground fissures beneath Aka-Oni
+        this.slamTelegraphGfx
+          .rect(bx - 1600, by - 1200, 3200, 2400)
+          .fill({ color: 0x05030b, alpha: 0.62 });
+        const fissureScale = Math.max(0.55, Math.min(1, it * 2.2));
+        for (let c = 0; c < 7; c++) {
+          const ang = (c / 7) * Math.PI * 2 + 0.25;
+          const r1 = 26;
+          const r2 = 220 * fissureScale;
+          const mx = bx + Math.cos(ang + 0.16) * (r2 * 0.52);
+          const my = by + Math.sin(ang + 0.16) * (r2 * 0.36);
+          const ex = bx + Math.cos(ang) * r2;
+          const ey = by + Math.sin(ang) * (r2 * 0.72);
+          this.slamTelegraphGfx
+            .moveTo(bx + Math.cos(ang) * r1, by + Math.sin(ang) * 12)
+            .lineTo(mx, my)
+            .lineTo(ex, ey)
+            .stroke({ width: 9, color: 0xff2e55, alpha: 0.95 })
+            .moveTo(bx + Math.cos(ang) * r1, by + Math.sin(ang) * 12)
+            .lineTo(mx, my)
+            .lineTo(ex, ey)
+            .stroke({ width: 3.5, color: 0xffe875, alpha: 0.98 });
+        }
+        this.slamTelegraphGfx
+          .ellipse(bx, by, 175 * fissureScale, 110 * fissureScale)
+          .fill({ color: 0xff2e55, alpha: 0.16 })
+          .stroke({ width: 4, color: 0xff3d6e, alpha: 0.92 });
+      } else if (world.boss.aiState === 'slam_windup') {
         const t = clamp(1 - world.boss.stateTimer / 1.05, 0, 1);
         bob -= t * 22;
         rot = -0.22 * facing * t;
@@ -631,8 +982,15 @@ export class CombatRenderer {
       this.bossPhaseAura.clear();
       if (world.boss.phase === 2) {
         this.bossPhaseAura
-          .circle(0, -96 + bob, 92)
-          .stroke({ width: 3.5, color: 0xffd36b, alpha: 0.56 });
+          .circle(0, -96 + bob, 96)
+          .fill({ color: 0xff2e55, alpha: 0.14 })
+          .stroke({ width: 4, color: 0xff3d6e, alpha: 0.72 });
+      }
+      if (world.boss.aiState === 'counter_window') {
+        const pulse = 1 + Math.sin(world.boss.stateTimer * 18) * 0.08;
+        this.bossPhaseAura
+          .circle(0, -96 + bob, 114 * pulse)
+          .stroke({ width: 3.5, color: 0x3df5ff, alpha: 0.92 });
       }
     } else {
       this.bossContainer.visible = false;

@@ -16,11 +16,17 @@ import {
   pickWeightedEnemy,
   shouldSpawnElite,
 } from '../src/data/waves.ts';
-import { computeWeaponStats, type PassiveLevels } from '../src/data/weapons.ts';
+import {
+  canEvolveWeapon,
+  computeWeaponStats,
+  evaluateActiveSynergies,
+  type PassiveLevels,
+} from '../src/data/weapons.ts';
 import { createBossState, spawnBossState, stepBossState } from '../src/sim/bossSim.ts';
 import { FIXED_DT, FixedStepAccumulator } from '../src/sim/fixedLoop.ts';
 import {
   canHeroDash,
+  computeStepStrideForSpeed,
   createHeroSimState,
   isHeroInvulnerable,
   stepHeroSim,
@@ -31,12 +37,24 @@ import { PROJ_ENEMY_WATER } from '../src/sim/pools.ts';
 import { pickThreeUpgrades, xpToNextLevel } from '../src/sim/progression.ts';
 import { SpatialHash } from '../src/sim/spatialHash.ts';
 import {
+  NORMAL_ENEMY_HEAL_DROP_CHANCE,
+  rollBreakableDrop,
+  rollNormalEnemyHealDrop,
+} from '../src/data/pickups.ts';
+import {
+  applyPickupEffect,
+  claimChestReward,
   createWorldSim,
+  hitBreakable,
   hitEnemy,
   recordGemPickup,
+  refreshActiveSynergies,
+  selectUpgradeChoice,
+  spawnBreakable,
   spawnEnemy,
   stepPickupCombo,
   stepWorldSim,
+  triggerPerfectDodge,
   triggerUltimate,
 } from '../src/sim/worldSim.ts';
 
@@ -467,5 +485,290 @@ describe('M7 Juice & Enemy Diversity', () => {
     // Killing a mini clone should NOT split again
     hitEnemy(world, m0, 999, 1, 0, 100, 0xffffff, false);
     expect(world.enemies.activeCount).toBe(1);
+  });
+});
+
+describe('M8 Hero Motion: Smooth Accel/Decel, 180-turn Brake & Zero Foot Slip', () => {
+  it('accelerates smoothly in ~0.12s, decelerates in ~0.10s, and brakes before 180-deg turn', () => {
+    const hero = createHeroSimState(0, 0);
+
+    // 7 frames (~0.117s) acceleration -> reaches >= 94% max speed smoothly
+    for (let i = 0; i < 7; i++) {
+      stepHeroSim(hero, HERO_MIKO, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    }
+    expect(hero.speed).toBeGreaterThanOrEqual(HERO_MIKO.moveSpeed * 0.94);
+
+    // Sharp 180-deg reversal triggers turn_brake squash and decelerates toward 0 first
+    const speedBeforeTurn = hero.vx;
+    stepHeroSim(hero, HERO_MIKO, { moveX: -1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    expect(hero.isBrakingTurn).toBe(true);
+    expect(hero.lastSquashEvent).toBe('turn_brake');
+    expect(hero.vx).toBeLessThan(speedBeforeTurn * 0.65);
+    expect(hero.vx).toBeGreaterThan(0); // brakes before reversing
+
+    // Release input -> decelerates in ~0.10s (6-8 ticks)
+    for (let i = 0; i < 8; i++) {
+      stepHeroSim(hero, HERO_MIKO, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    }
+    expect(hero.speed).toBeLessThan(20);
+  });
+
+  it('scales step stride with speed and locks planted stance foot in world space (< 1.5px slip)', () => {
+    const hero = createHeroSimState(0, 0);
+    expect(computeStepStrideForSpeed(10)).toBe(0);
+    expect(computeStepStrideForSpeed(245)).toBeGreaterThan(computeStepStrideForSpeed(120));
+
+    let maxPlantedDrift = 0;
+    let plantedTicks = 0;
+    for (let i = 0; i < 45; i++) {
+      stepHeroSim(hero, HERO_MIKO, { moveX: 1, moveY: 0.2, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+      if (i > 8 && hero.speed > 120) {
+        if (hero.feet.front.wasPlanted && hero.feet.front.planted) {
+          plantedTicks++;
+          const d = Math.hypot(
+            hero.feet.front.worldX - hero.feet.front.prevWorldX,
+            hero.feet.front.worldY - hero.feet.front.prevWorldY,
+          );
+          if (d > maxPlantedDrift) maxPlantedDrift = d;
+        }
+        if (hero.feet.back.wasPlanted && hero.feet.back.planted) {
+          plantedTicks++;
+          const d = Math.hypot(
+            hero.feet.back.worldX - hero.feet.back.prevWorldX,
+            hero.feet.back.worldY - hero.feet.back.prevWorldY,
+          );
+          if (d > maxPlantedDrift) maxPlantedDrift = d;
+        }
+      }
+    }
+
+    expect(plantedTicks).toBeGreaterThan(20);
+    expect(maxPlantedDrift).toBeLessThan(1.5);
+  });
+});
+
+describe('M8 Part 2: Crimson Pill, Breakables, Pickup Effects & No-Heal Level-Up', () => {
+  it('verifies 1.5% normal heal drop, 100% elite heal drop, and breakable 50/20/15/15 drop table', () => {
+    expect(NORMAL_ENEMY_HEAL_DROP_CHANCE).toBeCloseTo(0.015, 5);
+    expect(rollNormalEnemyHealDrop(0.01)).toBe(true);
+    expect(rollNormalEnemyHealDrop(0.02)).toBe(false);
+
+    expect(rollBreakableDrop(0.25)).toBe('heal_pill');
+    expect(rollBreakableDrop(0.55)).toBe('magnet');
+    expect(rollBreakableDrop(0.75)).toBe('talisman_bomb');
+    expect(rollBreakableDrop(0.92)).toBe('stardust_coin');
+
+    const world = createWorldSim(HERO_MIKO);
+    world.pickups.reset();
+    const eliteId = spawnEnemy(world, 'e_lantern', 90, 0, 1, { isElite: true });
+    hitEnemy(world, eliteId, 9999, 1, 0, 100, 0xffffff, false);
+    expect(world.pickups.activeCount).toBe(1);
+    expect(world.pickups.kind[world.pickups.activeIds[0]!]).toBe(0); // heal_pill
+  });
+
+  it('shatters breakables after 2 hits, magnetizes all gems, heals 20% on pill, and does not heal on level up', () => {
+    const world = createWorldSim(HERO_MIKO);
+    world.breakables.reset();
+    world.pickups.reset();
+
+    const bid = spawnBreakable(world, 'small_lantern', 120, 0);
+    expect(hitBreakable(world, bid, 1)).toBe(false);
+    expect(world.breakables.activeCount).toBe(1);
+    expect(hitBreakable(world, bid, 1)).toBe(true);
+    expect(world.breakables.activeCount).toBe(0);
+    expect(world.pickups.activeCount).toBe(1);
+
+    // Low HP + Crimson Pill heals 20%
+    world.hero.hp = 20;
+    applyPickupEffect(world, 'heal_pill');
+    expect(world.hero.hp).toBe(20 + Math.round(world.hero.maxHp * 0.2));
+
+    // Level-up does NOT heal
+    const hpBeforeLevelUp = world.hero.hp;
+    const gid = world.gems.alloc();
+    world.gems.x[gid] = world.hero.x;
+    world.gems.y[gid] = world.hero.y;
+    world.gems.prevX[gid] = world.hero.x;
+    world.gems.prevY[gid] = world.hero.y;
+    world.gems.value[gid] = 999;
+    world.gems.magnetized[gid] = 0;
+
+    // Also add a distant gem to verify magnet pulls all gems
+    const farGid = world.gems.alloc();
+    world.gems.x[farGid] = 600;
+    world.gems.y[farGid] = -400;
+    world.gems.prevX[farGid] = 600;
+    world.gems.prevY[farGid] = -400;
+    world.gems.value[farGid] = 2;
+    world.gems.magnetized[farGid] = 0;
+
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.phase).toBe('levelup');
+    expect(world.hero.hp).toBe(hpBeforeLevelUp);
+    selectUpgradeChoice(world, 0);
+    expect(world.hero.hp).toBe(hpBeforeLevelUp);
+
+    applyPickupEffect(world, 'magnet');
+    expect(world.gems.magnetized[farGid]).toBe(1);
+
+    // Chest heals 20% via Crimson Pill
+    world.hero.hp = 40;
+    world.phase = 'chest';
+    claimChestReward(world);
+    expect(world.hero.hp).toBe(40 + Math.round(world.hero.maxHp * 0.2));
+  });
+});
+
+describe('M8 Part 3: 6 Weapon Evolutions, 3 Synergies & Gold Card Metadata', () => {
+  it('requires Lv5 + evolve charm to offer A/B evolutions and marks synergy cards with goldBorder/badges', () => {
+    const weapons = { w_talisman: 4, w_blade: 0, w_kitsune_ring: 0 };
+    const passives = { p_spirit: 1, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 };
+    const evos = { w_talisman: null, w_blade: null, w_kitsune_ring: null };
+
+    // Lv4 + charm -> cannot evolve yet
+    expect(canEvolveWeapon('w_talisman', weapons, evos, 1)).toBe(false);
+
+    // Lv5 + 0 charms -> cannot evolve yet
+    weapons.w_talisman = 5;
+    expect(canEvolveWeapon('w_talisman', weapons, evos, 0)).toBe(false);
+
+    // Lv5 + 1 charm -> offers both A/B evolution cards with goldBorder
+    expect(canEvolveWeapon('w_talisman', weapons, evos, 1)).toBe(true);
+    const evoCards = pickThreeUpgrades(weapons, passives, () => 0.4, evos, 1, 'zh');
+    expect(evoCards[0]?.kind).toBe('evolution');
+    expect(evoCards[0]?.id).toBe('evo_talisman_rain');
+    expect(evoCards[1]?.id).toBe('evo_talisman_pierce');
+    expect(evoCards[0]?.goldBorder).toBe(true);
+    expect(evoCards[0]?.linkBadge).toContain('选后解锁');
+
+    // Without evo, p_haste card unlocks syn_afterimage_volley since p_spirit is owned
+    const synCards = pickThreeUpgrades(
+      { w_talisman: 1, w_blade: 0, w_kitsune_ring: 0 },
+      passives,
+      () => 0.4,
+      evos,
+      0,
+      'zh',
+    );
+    const hasteOpt = synCards.find((c) => c.id === 'p_haste');
+    if (hasteOpt) {
+      expect(hasteOpt.goldBorder).toBe(true);
+      expect(hasteOpt.linkBadge).toContain('选后解锁：残影追击');
+    }
+  });
+
+  it('activates all 3 synergies and triggers afterimage volley, wind-thunder pull, and spirit reflow', () => {
+    const world = createWorldSim(HERO_MIKO);
+    world.weapons.w_blade = 1;
+    world.weapons.w_kitsune_ring = 1;
+    world.passives.p_spirit = 1;
+    world.passives.p_haste = 1;
+    world.passives.p_magatama = 1;
+    world.passives.p_bell = 1;
+    refreshActiveSynergies(world);
+
+    expect(evaluateActiveSynergies(world.weapons, world.passives)).toEqual([
+      'syn_afterimage_volley',
+      'syn_wind_thunder_pull',
+      'syn_spirit_reflow',
+    ]);
+
+    // 1. Afterimage volley on perfect dodge
+    spawnEnemy(world, 'e_lantern', 180, 0, 1);
+    world.enemyHash.clear();
+    world.enemyHash.insert(0, 180, 0);
+    const projBefore = world.projectiles.activeCount;
+    triggerPerfectDodge(world);
+    expect(world.afterimageClones.length).toBe(1);
+    expect(world.projectiles.activeCount).toBeGreaterThan(projBefore);
+
+    // 2. Wind-thunder pull after 6s
+    world.windThunderPullTimer = 0.01;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.vortexPulseTimer).toBeGreaterThan(0);
+
+    // 3. Spirit reflow at combo 5 heals 1 HP & reduces dash CD by 0.5s
+    world.hero.hp = 50;
+    world.hero.dashCooldownRemaining = 0.8;
+    for (let i = 0; i < 6; i++) {
+      recordGemPickup(world);
+    }
+    expect(world.hero.hp).toBe(51);
+    expect(world.hero.dashCooldownRemaining).toBeCloseTo(0.3, 4);
+  });
+
+  it('applies distinct stats for all 6 weapon evolutions', () => {
+    const p0 = { p_spirit: 0, p_haste: 0, p_magatama: 0, p_bell: 0, p_fan: 0 };
+    expect(computeWeaponStats('w_talisman', 5, p0, 'evo_talisman_rain').count).toBe(9);
+    expect(computeWeaponStats('w_talisman', 5, p0, 'evo_talisman_pierce').pierce).toBe(4);
+    expect(computeWeaponStats('w_blade', 5, p0, 'evo_blade_ring').count).toBe(4);
+    expect(computeWeaponStats('w_blade', 5, p0, 'evo_blade_gale').damage).toBeGreaterThan(
+      computeWeaponStats('w_blade', 5, p0, null).damage,
+    );
+    expect(computeWeaponStats('w_kitsune_ring', 5, p0, 'evo_kitsune_nine').count).toBe(9);
+    expect(computeWeaponStats('w_kitsune_ring', 5, p0, 'evo_kitsune_thunder').damage).toBeGreaterThan(
+      computeWeaponStats('w_kitsune_ring', 5, p0, null).damage,
+    );
+  });
+});
+
+describe('M8 Part 4: 10-Minute Milestones, Boss Intro/Phase2 Window & Victory', () => {
+  it('spawns Wisp King at 2:00 dropping Evolve Charm, triggers 8:00 30s Horde, Boss intro at 5:00, and Victory at 10:00', () => {
+    const world = createWorldSim(HERO_MIKO);
+
+    // 2:00 -> Crimson Wisp King
+    world.elapsedSec = 120;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.wispKingSpawned).toBe(true);
+    expect(world.events.wispKingAlert).toBe(true);
+    // Kill the charm dropper -> drops evolve_charm (kind=4)
+    let charmDropperId = -1;
+    for (let i = 0; i < world.enemies.activeCount; i++) {
+      const id = world.enemies.activeIds[i]!;
+      if (world.enemies.isCharmDropper[id] === 1) charmDropperId = id;
+    }
+    expect(charmDropperId).toBeGreaterThanOrEqual(0);
+    world.pickups.reset();
+    hitEnemy(world, charmDropperId, 99999, 1, 0, 100, 0xffffff, false);
+    const spawnedKinds: number[] = [];
+    for (let i = 0; i < world.pickups.activeCount; i++) {
+      spawnedKinds.push(world.pickups.kind[world.pickups.activeIds[i]!]!);
+    }
+    expect(spawnedKinds).toContain(4); // evolve_charm
+
+    // 5:00 -> Boss Intro 1.5s
+    world.elapsedSec = 300;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.boss.active).toBe(true);
+    expect(world.bossIntroTimer).toBeCloseTo(1.5, 2);
+
+    // Phase 2 Boss enters explicit counter_window after slam_recover
+    world.bossIntroTimer = 0;
+    world.boss.hp = world.boss.maxHp * 0.4;
+    world.boss.phase = 2;
+    world.boss.aiState = 'slam_recover';
+    world.boss.stateTimer = 0.005;
+    stepBossState(world.boss, world.hero.x, world.hero.y, FIXED_DT, {
+      onSlamImpact: () => {},
+      onFireFan: () => {},
+      onSummonMinions: () => {},
+    });
+    expect(world.boss.aiState).toBe('counter_window');
+
+    // 8:00 -> 30s Horde wave
+    expect(isHordeWaveAt(480)).toBe(true);
+    expect(isHordeWaveAt(505)).toBe(true);
+    expect(isHordeWaveAt(511)).toBe(false);
+
+    // 10:00 -> Victory slow-mo then gameover victory
+    world.elapsedSec = 600;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.victorySlowMoTimer).toBeGreaterThan(1.5);
+    for (let t = 0; t < 120; t++) {
+      stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+      if (world.victory) break;
+    }
+    expect(world.victory).toBe(true);
+    expect(world.phase).toBe('gameover');
   });
 });

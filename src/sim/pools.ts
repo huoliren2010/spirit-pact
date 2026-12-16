@@ -8,6 +8,8 @@ export const MAX_GEMS = 1200;
 export const MAX_DAMAGE_NUMBERS = 200;
 export const MAX_DEATH_BURSTS = 200;
 export const MAX_SHARDS = 360;
+export const MAX_PICKUPS = 64;
+export const MAX_BREAKABLES = 24;
 
 export const PROJ_TALISMAN = 0;
 export const PROJ_BLADE = 1;
@@ -55,6 +57,7 @@ export class EnemyPool {
   readonly orbitDir = new Int8Array(MAX_ENEMIES);
   readonly isElite = new Uint8Array(MAX_ENEMIES);
   readonly isMini = new Uint8Array(MAX_ENEMIES);
+  readonly isCharmDropper = new Uint8Array(MAX_ENEMIES);
   readonly aiState = new Uint8Array(MAX_ENEMIES);
   readonly alpha = new Float32Array(MAX_ENEMIES);
   readonly targetX = new Float32Array(MAX_ENEMIES);
@@ -126,6 +129,7 @@ export class ProjectilePool {
   readonly lastHitEnemy = new Int32Array(MAX_PROJECTILES);
   readonly spin = new Float32Array(MAX_PROJECTILES);
   readonly boomerangReturning = new Uint8Array(MAX_PROJECTILES);
+  readonly evoTag = new Uint8Array(MAX_PROJECTILES); // 0=normal, 1=rain, 2=pierce, 3=gale_slash
 
   readonly activeIds = new Int32Array(MAX_PROJECTILES);
   private readonly slotToActivePos = new Int32Array(MAX_PROJECTILES);
@@ -369,6 +373,114 @@ export class ShardParticlePool {
     this.freeTop = MAX_SHARDS;
     for (let i = 0; i < MAX_SHARDS; i++) {
       this.freeStack[i] = MAX_SHARDS - 1 - i;
+      this.slotToActivePos[i] = -1;
+    }
+  }
+
+  alloc(): number {
+    if (this.freeTop <= 0) return -1;
+    const id = this.freeStack[--this.freeTop]!;
+    this.active[id] = 1;
+    const pos = this.activeCount++;
+    this.activeIds[pos] = id;
+    this.slotToActivePos[id] = pos;
+    return id;
+  }
+
+  free(id: number): void {
+    if (this.active[id] === 0) return;
+    this.active[id] = 0;
+    const pos = this.slotToActivePos[id]!;
+    const lastPos = --this.activeCount;
+    if (pos !== lastPos) {
+      const movedId = this.activeIds[lastPos]!;
+      this.activeIds[pos] = movedId;
+      this.slotToActivePos[movedId] = pos;
+    }
+    this.slotToActivePos[id] = -1;
+    this.freeStack[this.freeTop++] = id;
+  }
+}
+
+export class PickupPool {
+  readonly capacity = MAX_PICKUPS;
+  readonly active = new Uint8Array(MAX_PICKUPS);
+  readonly kind = new Uint8Array(MAX_PICKUPS);
+  readonly x = new Float32Array(MAX_PICKUPS);
+  readonly y = new Float32Array(MAX_PICKUPS);
+  readonly phase = new Float32Array(MAX_PICKUPS);
+
+  readonly activeIds = new Int32Array(MAX_PICKUPS);
+  private readonly slotToActivePos = new Int32Array(MAX_PICKUPS);
+  private readonly freeStack = new Int32Array(MAX_PICKUPS);
+  private freeTop = MAX_PICKUPS;
+  activeCount = 0;
+
+  constructor() {
+    this.reset();
+  }
+
+  reset(): void {
+    this.active.fill(0);
+    this.activeCount = 0;
+    this.freeTop = MAX_PICKUPS;
+    for (let i = 0; i < MAX_PICKUPS; i++) {
+      this.freeStack[i] = MAX_PICKUPS - 1 - i;
+      this.slotToActivePos[i] = -1;
+    }
+  }
+
+  alloc(): number {
+    if (this.freeTop <= 0) return -1;
+    const id = this.freeStack[--this.freeTop]!;
+    this.active[id] = 1;
+    const pos = this.activeCount++;
+    this.activeIds[pos] = id;
+    this.slotToActivePos[id] = pos;
+    return id;
+  }
+
+  free(id: number): void {
+    if (this.active[id] === 0) return;
+    this.active[id] = 0;
+    const pos = this.slotToActivePos[id]!;
+    const lastPos = --this.activeCount;
+    if (pos !== lastPos) {
+      const movedId = this.activeIds[lastPos]!;
+      this.activeIds[pos] = movedId;
+      this.slotToActivePos[movedId] = pos;
+    }
+    this.slotToActivePos[id] = -1;
+    this.freeStack[this.freeTop++] = id;
+  }
+}
+
+export class BreakablePool {
+  readonly capacity = MAX_BREAKABLES;
+  readonly active = new Uint8Array(MAX_BREAKABLES);
+  readonly kind = new Uint8Array(MAX_BREAKABLES); // 0=crate, 1=small_lantern
+  readonly x = new Float32Array(MAX_BREAKABLES);
+  readonly y = new Float32Array(MAX_BREAKABLES);
+  readonly hp = new Uint8Array(MAX_BREAKABLES);
+  readonly flashTimer = new Float32Array(MAX_BREAKABLES);
+  readonly phase = new Float32Array(MAX_BREAKABLES);
+
+  readonly activeIds = new Int32Array(MAX_BREAKABLES);
+  private readonly slotToActivePos = new Int32Array(MAX_BREAKABLES);
+  private readonly freeStack = new Int32Array(MAX_BREAKABLES);
+  private freeTop = MAX_BREAKABLES;
+  activeCount = 0;
+
+  constructor() {
+    this.reset();
+  }
+
+  reset(): void {
+    this.active.fill(0);
+    this.activeCount = 0;
+    this.freeTop = MAX_BREAKABLES;
+    for (let i = 0; i < MAX_BREAKABLES; i++) {
+      this.freeStack[i] = MAX_BREAKABLES - 1 - i;
       this.slotToActivePos[i] = -1;
     }
   }
