@@ -27,6 +27,7 @@ export interface BossSimState {
 
 export interface ChestState {
   active: boolean;
+  fromBoss: boolean;
   x: number;
   y: number;
   bobPhase: number;
@@ -62,6 +63,7 @@ export function createBossState(): BossSimState {
 export function createChestState(): ChestState {
   return {
     active: false,
+    fromBoss: false,
     x: 0,
     y: 0,
     bobPhase: 0,

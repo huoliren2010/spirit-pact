@@ -8,8 +8,13 @@ import {
 } from '../data/enemies.ts';
 import { HERO_MIKO, type HeroDefinition } from '../data/heroes.ts';
 import {
+  BREAKABLE_DROP_CHANCE,
   BREAKABLE_MAX_ACTIVE,
   BREAKABLE_SPAWN_INTERVAL_SEC,
+  ELITE_CHEST_CHARM_CHANCE,
+  ELITE_CHEST_COOLDOWN_SEC,
+  ELITE_CHEST_DROP_CHANCE,
+  ELITE_HEAL_DROP_CHANCE,
   INDEX_TO_PICKUP_KIND,
   PICKUP_KIND_TO_INDEX,
   rollBreakableDrop,
@@ -145,6 +150,15 @@ export interface WorldOptions {
   vfxDemo?: boolean;
   difficulty?: DifficultyMode;
   shopLevels?: ShopLevels;
+  seed?: number;
+}
+
+function makeDynamicSeed(seedOverride?: number): number {
+  if (typeof seedOverride === 'number' && Number.isFinite(seedOverride)) {
+    return (seedOverride >>> 0) || 1;
+  }
+  const mixed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+  return mixed || 1;
 }
 
 export interface WorldSimState {
@@ -219,6 +233,7 @@ export interface WorldSimState {
   pickups: PickupPool;
   breakables: BreakablePool;
   breakableSpawnTimer: number;
+  eliteChestCooldown: number;
   evolveCharms: number;
   enemyHash: SpatialHash;
   pendingFx: FxSpawnEvent[];
@@ -362,6 +377,7 @@ export function createWorldSim(
     pickups: new PickupPool(),
     breakables: new BreakablePool(),
     breakableSpawnTimer: BREAKABLE_SPAWN_INTERVAL_SEC,
+    eliteChestCooldown: 0,
     evolveCharms: 0,
     enemyHash: new SpatialHash(64, 1500, 4096),
     pendingFx: [],
@@ -374,7 +390,7 @@ export function createWorldSim(
     hitStopCooldown: 0,
     shakeIntensity: 0,
     stressModeCount: stressCount,
-    rngState: 2463534242,
+    rngState: makeDynamicSeed(opts.seed),
     events: {
       dashed: false,
       fired: false,
@@ -413,7 +429,6 @@ export function createWorldSim(
   }
   if (stressCount === 0 && !juiceDemo && !motionDemo && !vfxDemo) {
     spawnBreakable(world, 'crate', 165, -75);
-    spawnBreakable(world, 'small_lantern', -155, 80);
   }
 
   return world;
@@ -423,6 +438,7 @@ export function resetWorldSim(
   world: WorldSimState,
   shopLevels?: ShopLevels,
   difficulty?: DifficultyMode,
+  seed?: number,
 ): void {
   if (shopLevels) {
     world.shopLevels = { ...shopLevels };
@@ -489,6 +505,7 @@ export function resetWorldSim(
   world.pickups.reset();
   world.breakables.reset();
   world.breakableSpawnTimer = BREAKABLE_SPAWN_INTERVAL_SEC;
+  world.eliteChestCooldown = 0;
   world.evolveCharms = 0;
   world.enemyHash.clear();
   world.pendingFx.length = 0;
@@ -500,7 +517,7 @@ export function resetWorldSim(
   world.hitStopRemaining = 0;
   world.hitStopCooldown = 0;
   world.shakeIntensity = 0;
-  world.rngState = 2463534242;
+  world.rngState = makeDynamicSeed(seed);
 
   if (world.stressModeCount > 0) {
     spawnStressWave(world, world.stressModeCount);
@@ -508,9 +525,15 @@ export function resetWorldSim(
   if (world.juiceDemo) {
     spawnJuiceDemoRoster(world);
   }
+  if (world.vfxDemo) {
+    setupVfxDemo(world);
+  }
   if (world.forceBoss) {
-    spawnBossState(world.boss, world.hero.x, world.hero.y, 0.35);
+    spawnBossSafely(world, 0.35);
     world.events.bossAlert = true;
+  }
+  if (world.stressModeCount === 0 && !world.juiceDemo && !world.motionDemo && !world.vfxDemo) {
+    spawnBreakable(world, 'crate', 165, -75);
   }
 }
 
@@ -637,12 +660,8 @@ export function claimChestReward(world: WorldSimState): void {
   } else if (world.weapons.w_talisman < 5) {
     world.weapons.w_talisman += 1;
   }
-  // Chest may grant an Evolve Charm if any weapon is >= Lv3 or 45% roll
-  const hasHighWeapon =
-    world.weapons.w_talisman >= 3 ||
-    world.weapons.w_blade >= 3 ||
-    world.weapons.w_kitsune_ring >= 3;
-  if (hasHighWeapon || nextRand(world) < 0.45) {
+  // Boss chest 100% grants Evolve Charm; elite chest grants Evolve Charm at 35% chance
+  if (world.chest.fromBoss || nextRand(world) < ELITE_CHEST_CHARM_CHANCE) {
     world.evolveCharms += 1;
   }
   refreshActiveSynergies(world);
@@ -1106,6 +1125,7 @@ function hitBoss(
     world.kills += 1;
     world.events.killed = true;
     world.chest.active = true;
+    world.chest.fromBoss = true;
     world.chest.x = world.boss.x;
     world.chest.y = world.boss.y;
     world.chest.bobPhase = 0;
@@ -1178,22 +1198,31 @@ export function hitEnemy(
       spawnEnemy(world, 'e_faceless', ex + 18, ey - 6, 1, { isMini: true });
     }
 
-    // Drop Crimson Pill: 100% on elite death, 1.5% on normal enemy death
-    if (isElite) {
+    // Drop Crimson Pill: 100% on Wisp King, 28% on normal elites, 0.4% on normal enemies
+    if (wasCharmDropper) {
+      spawnPickup(world, 'evolve_charm', ex - 16, ey);
       spawnPickup(world, 'heal_pill', ex + 14, ey);
+    } else if (isElite) {
+      if (nextRand(world) < ELITE_HEAL_DROP_CHANCE) {
+        spawnPickup(world, 'heal_pill', ex + 14, ey);
+      }
     } else if (rollNormalEnemyHealDrop(nextRand(world))) {
       spawnPickup(world, 'heal_pill', ex, ey);
     }
-    if (wasCharmDropper) {
-      spawnPickup(world, 'evolve_charm', ex - 16, ey);
-    }
 
-    // Elite drops chest if none is active
-    if (isElite && !world.chest.active && nextRand(world) < 0.45) {
+    // Ordinary elite chest: 12% chance with >= 45s cooldown
+    if (
+      isElite &&
+      !world.chest.active &&
+      world.eliteChestCooldown <= 0 &&
+      nextRand(world) < ELITE_CHEST_DROP_CHANCE
+    ) {
       world.chest.active = true;
+      world.chest.fromBoss = false;
       world.chest.x = ex;
       world.chest.y = ey;
       world.chest.bobPhase = 0;
+      world.eliteChestCooldown = ELITE_CHEST_COOLDOWN_SEC;
     }
 
     // Micro 30ms hit-stop (max 2 per second -> 0.5s cooldown)
@@ -1418,6 +1447,10 @@ export function stepWorldSim(world: WorldSimState, input: NormalizedInput, dt: n
   stepPickups(world, dt);
   stepGems(world, dt);
   stepTransientVfx(world, dt);
+
+  if (world.stressModeCount > 0) {
+    stepWaveSpawning(world, dt);
+  }
 
   world.elapsedSec += dt;
   world.tickCount += 1;
@@ -2010,7 +2043,7 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
         const evoTag = p.evoTag[id]!;
         const isEliteTarget = e.isElite[eid] === 1;
         const dmgScale = evoTag === 2 && isEliteTarget ? 1.5 : 1.0; // Demonbreaker +50% vs Elite
-        const color = evoTag === 2 ? 0xe879f9 : kind === PROJ_TALISMAN ? 0xf3f6ff : 0x3df5ff;
+        const color = evoTag === 2 ? 0xffd36b : kind === PROJ_TALISMAN ? 0xf3f6ff : 0x3df5ff;
         const fx: FxKind = kind === PROJ_TALISMAN ? 'fire_burst' : 'hit';
         hitEnemy(world, eid, Math.round(p.damage[id]! * dmgScale), kx, ky, 165, color, true, fx);
 
@@ -2046,7 +2079,7 @@ function stepProjectiles(world: WorldSimState, playerDt: number, enemyDt: number
             y: p.y[id]!,
             life: 0.36,
             maxLife: 0.36,
-            color: 0xe879f9,
+            color: 0xffd36b,
           });
         }
 
@@ -2065,8 +2098,8 @@ function stepEnemies(world: WorldSimState, dt: number): void {
   const e = world.enemies;
   const hero = world.hero;
   const highDensity = e.activeCount >= 220;
-  if (!highDensity && !world.motionDemo) {
-    queryObstaclesAround(hero.x, hero.y, 700, OBSTACLE_SCRATCH);
+  if (!world.motionDemo) {
+    queryObstaclesAround(hero.x, hero.y, 560, OBSTACLE_SCRATCH);
   } else {
     OBSTACLE_SCRATCH.length = 0;
   }
@@ -2368,7 +2401,12 @@ function stepEnemies(world: WorldSimState, dt: number): void {
     e.x[id] = e.x[id]! + (e.vx[id]! + e.knockVx[id]! + sepX) * dt;
     e.y[id] = e.y[id]! + (e.vy[id]! + e.knockVy[id]! + sepY) * dt;
 
-    if (OBSTACLE_SCRATCH.length > 0 && def.behavior !== 'orbit_swarm' && def.behavior !== 'swoop_dive') {
+    if (
+      OBSTACLE_SCRATCH.length > 0 &&
+      def.behavior !== 'orbit_swarm' &&
+      def.behavior !== 'swoop_dive' &&
+      dist <= 520
+    ) {
       const res = resolveActorObstacles(e.x[id]!, e.y[id]!, e.radius[id]!, OBSTACLE_SCRATCH);
       e.x[id] = res.x;
       e.y[id] = res.y;
@@ -2673,8 +2711,10 @@ export function hitBreakable(world: WorldSimState, bid: number, damage = 1): boo
       false,
     );
     pushFx(world, 'death', bx, by - 8, 0.85, false);
-    const dropKind = rollBreakableDrop(nextRand(world));
-    spawnPickup(world, dropKind, bx, by);
+    if (nextRand(world) < BREAKABLE_DROP_CHANCE) {
+      const dropKind = rollBreakableDrop(nextRand(world));
+      spawnPickup(world, dropKind, bx, by);
+    }
     return true;
   }
   return false;
@@ -2693,6 +2733,9 @@ function stepBreakables(world: WorldSimState, dt: number): void {
   }
 
   world.breakableSpawnTimer -= dt;
+  if (world.eliteChestCooldown > 0) {
+    world.eliteChestCooldown = Math.max(0, world.eliteChestCooldown - dt);
+  }
   if (world.breakableSpawnTimer <= 0) {
     world.breakableSpawnTimer = BREAKABLE_SPAWN_INTERVAL_SEC;
     if (b.activeCount < BREAKABLE_MAX_ACTIVE) {

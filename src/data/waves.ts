@@ -30,9 +30,10 @@ export const HORDE_WINDOWS: ReadonlyArray<{ startSec: number; endSec: number }> 
   { startSec: 480, endSec: 510 }, // 8:00 百鬼潮 (30s)
 ];
 
-// 10-stage progressive 10-minute escalation (uncapped from 250s -> 600s)
+// 10-stage progressive 10-minute escalation:
+// Every enemy kind's first appearance in `entries` strictly matches its `introduceKind` stage.
 export const WAVE_PHASES: WavePhase[] = [
-  // Stage 1 (0:00 - 0:20): Starter wave
+  // Stage 1 (0:00 - 0:20): Starter wave (e_lantern + e_wisp)
   {
     phaseIndex: 1,
     startSec: 0,
@@ -46,131 +47,126 @@ export const WAVE_PHASES: WavePhase[] = [
       { kind: 'e_wisp', weight: 0.32, clusterSize: 3 },
     ],
   },
-  // Stage 2 (0:20 - 1:00): Umbrella, Kappa & Bone Imp pressure
+  // Stage 2 (0:20 - 0:50): Introduce e_umbrella
   {
     phaseIndex: 2,
     startSec: 20,
-    endSec: 60,
+    endSec: 50,
     spawnIntervalSec: 0.38,
-    hpScale: 1.25,
-    speedScale: 1.04,
-    maxActive: 95,
+    hpScale: 1.22,
+    speedScale: 1.03,
+    maxActive: 90,
     introduceKind: 'e_umbrella',
     entries: [
-      { kind: 'e_lantern', weight: 0.26, clusterSize: 2 },
-      { kind: 'e_wisp', weight: 0.22, clusterSize: 4 },
-      { kind: 'e_umbrella', weight: 0.18, clusterSize: 2 },
-      { kind: 'e_kappa', weight: 0.17, clusterSize: 1 },
-      { kind: 'e_skeleton', weight: 0.17, clusterSize: 1 },
+      { kind: 'e_lantern', weight: 0.45, clusterSize: 2 },
+      { kind: 'e_wisp', weight: 0.31, clusterSize: 4 },
+      { kind: 'e_umbrella', weight: 0.24, clusterSize: 2 },
     ],
   },
-  // Stage 3 (1:00 - 2:00): Elites unlock + Heavy Bone Imp & Kappa fan pressure
+  // Stage 3 (0:50 - 1:25): Introduce e_kappa (ranged 3-way fan)
   {
     phaseIndex: 3,
-    startSec: 60,
-    endSec: 120,
-    spawnIntervalSec: 0.31,
-    hpScale: 1.55,
-    speedScale: 1.08,
-    maxActive: 130,
+    startSec: 50,
+    endSec: 85,
+    spawnIntervalSec: 0.33,
+    hpScale: 1.5,
+    speedScale: 1.06,
+    maxActive: 120,
     introduceKind: 'e_kappa',
     entries: [
-      { kind: 'e_lantern', weight: 0.26, clusterSize: 2 },
-      { kind: 'e_wisp', weight: 0.22, clusterSize: 4 },
-      { kind: 'e_umbrella', weight: 0.18, clusterSize: 2 },
-      { kind: 'e_kappa', weight: 0.18, clusterSize: 1 },
-      { kind: 'e_skeleton', weight: 0.16, clusterSize: 1 },
+      { kind: 'e_lantern', weight: 0.32, clusterSize: 2 },
+      { kind: 'e_wisp', weight: 0.25, clusterSize: 4 },
+      { kind: 'e_umbrella', weight: 0.22, clusterSize: 2 },
+      { kind: 'e_kappa', weight: 0.21, clusterSize: 1 },
     ],
   },
-  // Stage 4 (2:00 - 3:00): Post-Wisp-King escalation + Pale Umbrella ambushes
+  // Stage 4 (1:25 - 2:10): Introduce e_skeleton (heavy bone imp)
   {
     phaseIndex: 4,
-    startSec: 120,
+    startSec: 85,
+    endSec: 130,
+    spawnIntervalSec: 0.29,
+    hpScale: 1.85,
+    speedScale: 1.1,
+    maxActive: 155,
+    introduceKind: 'e_skeleton',
+    entries: [
+      { kind: 'e_lantern', weight: 0.24, clusterSize: 3 },
+      { kind: 'e_wisp', weight: 0.22, clusterSize: 4 },
+      { kind: 'e_umbrella', weight: 0.18, clusterSize: 2 },
+      { kind: 'e_kappa', weight: 0.18, clusterSize: 2 },
+      { kind: 'e_skeleton', weight: 0.18, clusterSize: 1 },
+    ],
+  },
+  // Stage 5 (2:10 - 3:00): Introduce e_noh_mask (pale stealth ambush)
+  {
+    phaseIndex: 5,
+    startSec: 130,
     endSec: 180,
-    spawnIntervalSec: 0.27,
-    hpScale: 1.9,
-    speedScale: 1.12,
-    maxActive: 165,
+    spawnIntervalSec: 0.25,
+    hpScale: 2.25,
+    speedScale: 1.14,
+    maxActive: 185,
     introduceKind: 'e_noh_mask',
     entries: [
-      { kind: 'e_lantern', weight: 0.2, clusterSize: 3 },
-      { kind: 'e_wisp', weight: 0.2, clusterSize: 4 },
+      { kind: 'e_lantern', weight: 0.19, clusterSize: 3 },
+      { kind: 'e_wisp', weight: 0.19, clusterSize: 5 },
       { kind: 'e_umbrella', weight: 0.16, clusterSize: 2 },
-      { kind: 'e_kappa', weight: 0.14, clusterSize: 2 },
-      { kind: 'e_skeleton', weight: 0.15, clusterSize: 1 },
+      { kind: 'e_kappa', weight: 0.15, clusterSize: 2 },
+      { kind: 'e_skeleton', weight: 0.16, clusterSize: 1 },
       { kind: 'e_noh_mask', weight: 0.15, clusterSize: 1 },
     ],
   },
-  // Stage 5 (3:00 - 4:00): Crimson Wisp divers join
-  {
-    phaseIndex: 5,
-    startSec: 180,
-    endSec: 240,
-    spawnIntervalSec: 0.24,
-    hpScale: 2.3,
-    speedScale: 1.15,
-    maxActive: 195,
-    introduceKind: 'e_tengu',
-    entries: [
-      { kind: 'e_lantern', weight: 0.16, clusterSize: 3 },
-      { kind: 'e_wisp', weight: 0.17, clusterSize: 5 },
-      { kind: 'e_umbrella', weight: 0.15, clusterSize: 2 },
-      { kind: 'e_kappa', weight: 0.13, clusterSize: 2 },
-      { kind: 'e_skeleton', weight: 0.14, clusterSize: 2 },
-      { kind: 'e_noh_mask', weight: 0.13, clusterSize: 1 },
-      { kind: 'e_tengu', weight: 0.12, clusterSize: 1 },
-    ],
-  },
-  // Stage 6 (4:00 - 5:00): Pre-Boss high pressure
+  // Stage 6 (3:00 - 4:00): Introduce e_tengu (crimson diving wisp)
   {
     phaseIndex: 6,
-    startSec: 240,
-    endSec: 300,
-    spawnIntervalSec: 0.21,
-    hpScale: 2.6,
-    speedScale: 1.18,
-    maxActive: 220,
-    introduceKind: 'e_skeleton',
+    startSec: 180,
+    endSec: 240,
+    spawnIntervalSec: 0.22,
+    hpScale: 2.55,
+    speedScale: 1.17,
+    maxActive: 215,
+    introduceKind: 'e_tengu',
     entries: [
-      { kind: 'e_lantern', weight: 0.14, clusterSize: 3 },
+      { kind: 'e_lantern', weight: 0.15, clusterSize: 3 },
       { kind: 'e_wisp', weight: 0.16, clusterSize: 5 },
       { kind: 'e_umbrella', weight: 0.14, clusterSize: 2 },
-      { kind: 'e_kappa', weight: 0.13, clusterSize: 2 },
-      { kind: 'e_skeleton', weight: 0.15, clusterSize: 2 },
-      { kind: 'e_noh_mask', weight: 0.14, clusterSize: 2 },
+      { kind: 'e_kappa', weight: 0.14, clusterSize: 2 },
+      { kind: 'e_skeleton', weight: 0.14, clusterSize: 2 },
+      { kind: 'e_noh_mask', weight: 0.13, clusterSize: 1 },
       { kind: 'e_tengu', weight: 0.14, clusterSize: 2 },
     ],
   },
-  // Stage 7 (5:00 - 6:00): Boss Aka-Oni arrival + full roster (2.8x)
+  // Stage 7 (4:00 - 5:00): Introduce e_faceless (venom kappa, full roster)
   {
     phaseIndex: 7,
-    startSec: 300,
-    endSec: 360,
-    spawnIntervalSec: 0.19,
+    startSec: 240,
+    endSec: 300,
+    spawnIntervalSec: 0.2,
     hpScale: 2.8,
     speedScale: 1.2,
-    maxActive: 245,
+    maxActive: 240,
     introduceKind: 'e_faceless',
     entries: [
-      { kind: 'e_lantern', weight: 0.12, clusterSize: 3 },
+      { kind: 'e_lantern', weight: 0.13, clusterSize: 3 },
       { kind: 'e_wisp', weight: 0.14, clusterSize: 5 },
-      { kind: 'e_umbrella', weight: 0.12, clusterSize: 2 },
+      { kind: 'e_umbrella', weight: 0.13, clusterSize: 2 },
       { kind: 'e_kappa', weight: 0.12, clusterSize: 2 },
       { kind: 'e_skeleton', weight: 0.14, clusterSize: 2 },
       { kind: 'e_noh_mask', weight: 0.12, clusterSize: 2 },
-      { kind: 'e_tengu', weight: 0.12, clusterSize: 2 },
-      { kind: 'e_faceless', weight: 0.12, clusterSize: 1 },
+      { kind: 'e_tengu', weight: 0.11, clusterSize: 2 },
+      { kind: 'e_faceless', weight: 0.11, clusterSize: 1 },
     ],
   },
-  // Stage 8 (6:00 - 8:00): Armored night parade (3.6x)
+  // Stage 8 (5:00 - 7:00): Boss Aka-Oni era & armored escalation
   {
     phaseIndex: 8,
-    startSec: 360,
-    endSec: 480,
-    spawnIntervalSec: 0.17,
-    hpScale: 3.6,
+    startSec: 300,
+    endSec: 420,
+    spawnIntervalSec: 0.18,
+    hpScale: 3.4,
     speedScale: 1.23,
-    maxActive: 280,
+    maxActive: 275,
     entries: [
       { kind: 'e_lantern', weight: 0.11, clusterSize: 3 },
       { kind: 'e_wisp', weight: 0.13, clusterSize: 5 },
@@ -182,11 +178,11 @@ export const WAVE_PHASES: WavePhase[] = [
       { kind: 'e_faceless', weight: 0.12, clusterSize: 2 },
     ],
   },
-  // Stage 9 (8:00 - 9:20): Hundred-Yokai Surge w/ Elite Leaders (4.5x)
+  // Stage 9 (7:00 - 9:00): Hundred-Yokai Surge w/ Elite Leaders (4.5x)
   {
     phaseIndex: 9,
-    startSec: 480,
-    endSec: 560,
+    startSec: 420,
+    endSec: 540,
     spawnIntervalSec: 0.15,
     hpScale: 4.5,
     speedScale: 1.26,
@@ -202,10 +198,10 @@ export const WAVE_PHASES: WavePhase[] = [
       { kind: 'e_faceless', weight: 0.12, clusterSize: 2 },
     ],
   },
-  // Stage 10 (9:20 - 10:00): Final Climax Wave (6.0x HP, +28% speed)
+  // Stage 10 (9:00 - 10:00): Final Climax Wave (6.0x HP, +28% speed)
   {
     phaseIndex: 10,
-    startSec: 560,
+    startSec: 540,
     endSec: 600,
     spawnIntervalSec: 0.13,
     hpScale: 6.0,

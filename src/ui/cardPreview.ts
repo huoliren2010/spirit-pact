@@ -210,8 +210,8 @@ export function drawUpgradePreviewFrame(
         const spread = (i - (count - 1) * 0.5) * (isRain ? 7.5 : 10);
         const px = hx + 16 + flight * (ex - hx - 12);
         const py = hy - 22 + Math.sin(flight * Math.PI) * spread;
-        drawAtlasFrame(ctx, 'proj_talisman', px, py, isPierce ? 1.35 : 0.85, {
-          tint: isPierce ? '#e879f9' : isRain ? '#3df5ff' : undefined,
+        drawAtlasFrame(ctx, 'proj_talisman', px, py, isPierce ? 1.12 : 0.72, {
+          tint: isPierce ? '#ffe875' : isRain ? '#3df5ff' : undefined,
           rotation: spread * 0.025,
         });
       }
@@ -270,13 +270,13 @@ export function drawUpgradePreviewFrame(
       const ang = phase * Math.PI * 2 + (k / count) * Math.PI * 2;
       const ox = hx + 14 + Math.cos(ang) * radX;
       const oy = hy - 22 + Math.sin(ang) * radY;
-      drawAtlasFrame(ctx, 'proj_foxfire', ox, oy, isNine ? 0.95 : 0.72, {
-        tint: isNine ? '#ff4d6d' : isThunder ? '#c084fc' : undefined,
+      drawAtlasFrame(ctx, 'proj_foxfire', ox, oy, isNine ? 0.76 : 0.58, {
+        tint: isNine ? '#ffb74d' : isThunder ? '#3df5ff' : undefined,
       });
     }
     if (isThunder && phase > 0.36 && phase < 0.7) {
       const lIdx = Math.min(4, Math.floor(((phase - 0.36) / 0.34) * 5));
-      drawAtlasFrame(ctx, `fx_lightning_${lIdx}`, ex - 4, ey - 20, 0.95, { tint: '#c084fc' });
+      drawAtlasFrame(ctx, `fx_lightning_${lIdx}`, ex - 4, ey - 20, 0.95, { tint: '#3df5ff' });
     }
   } else if (id === 'p_spirit') {
     // 聚灵符: enlarged crimson-gold talisman hits enemy & pops big golden crit number 32!

@@ -492,21 +492,23 @@ export class HudAndInputController {
             ${heroOrder
               .map((hid) => {
                 const h = HEROES[hid];
+                const hName = lang === 'en' ? h.nameEn : h.name;
+                const hTitle = lang === 'en' ? h.titleEn : h.title;
                 const unlocked = hid === 'hero_miko';
                 return `
                   <div class="hero-select-card ${unlocked ? '' : 'locked'}">
                     <div class="hero-card-top">
                       ${
                         unlocked
-                          ? `<img src="${heroPortraitUrl}" alt="${h.name}" class="hero-select-avatar" />`
+                          ? `<img src="${heroPortraitUrl}" alt="${hName}" class="hero-select-avatar" />`
                           : `<div class="hero-select-avatar locked-avatar">?</div>`
                       }
                       <div>
                         <div class="upgrade-tag">${unlocked ? 'Lv.1' : t.locked}</div>
-                        <div class="upgrade-name">${h.name}</div>
+                        <div class="upgrade-name">${hName}</div>
                       </div>
                     </div>
-                    <div class="upgrade-desc">${h.title}</div>
+                    <div class="upgrade-desc">${hTitle}</div>
                     ${
                       unlocked
                         ? `<button type="button" class="btn-primary" id="btn-select-hero-miko" style="min-width:0;padding:8px 12px;font-size:13px;margin-top:auto;">${t.confirmStart}</button>`
@@ -590,6 +592,8 @@ export class HudAndInputController {
 
   private applyTranslations(): void {
     const t = this.t();
+    this.requireEl('#hud-hero-name').textContent =
+      this.save.language === 'en' ? HEROES.hero_miko.nameEn : HEROES.hero_miko.name;
     this.invulnTag.textContent = t.invulnTag;
     this.requireEl('#dash-label').textContent = t.dash;
     this.requireEl('#ult-label').textContent = t.ult;

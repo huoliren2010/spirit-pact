@@ -542,7 +542,7 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         combatShotTaken = true;
         await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-combat.png') });
       }
-      if (st.elapsedSec >= 60 || st.phase === 'gameover' || Date.now() - startWall > 45_000) break;
+      if (st.elapsedSec >= 92 || st.phase === 'gameover' || Date.now() - startWall > 45_000) break;
 
       if (st.phase === 'levelup') {
         await page.evaluate(() => {
@@ -1324,6 +1324,229 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         expect(perf.avgWorkMs).toBeLessThan(8);
         if (dpr === 1) {
           await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm9-stress-500.png') });
+        }
+        await ctx.close();
+      }
+    }
+  });
+
+  test('M10 Acceptance: zero pool streak bug, v2 hand-drawn pickups+chest, friend-vs-foe color separation, clean return-to-title & 500-enemy <8ms', async ({
+    browser,
+  }) => {
+    // 1. m10-no-streak.png: Rapid fire & recycle 60+ talismans & blades, verify <= 120px trail jumps
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?autostart=1');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 5),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        api.debugSetTickerPaused(true);
+        w.weapons.w_talisman = 5;
+        w.weapons.w_blade = 5;
+        w.passives.p_bell = 4;
+        w.passives.p_fan = 2;
+        for (let k = 0; k < 24; k++) {
+          const ang = (k / 24) * Math.PI * 2;
+          const eid = w.enemies.alloc();
+          if (eid === -1) break;
+          w.enemies.kind[eid] = k % 4;
+          w.enemies.x[eid] = Math.cos(ang) * 230;
+          w.enemies.y[eid] = Math.sin(ang) * 230;
+          w.enemies.prevX[eid] = w.enemies.x[eid]!;
+          w.enemies.prevY[eid] = w.enemies.y[eid]!;
+          w.enemies.maxHp[eid] = 900;
+          w.enemies.hp[eid] = 900;
+          w.enemies.radius[eid] = 14;
+          w.enemies.speed[eid] = 30;
+          w.enemies.alpha[eid] = 1;
+        }
+        api.debugStepFrames(180);
+      });
+
+      const streakCheck = await page.evaluate(() => {
+        const p = window.__SPIRIT_PACT__!.world.projectiles;
+        let maxJump = 0;
+        for (let i = 0; i < p.activeCount; i++) {
+          const id = p.activeIds[i]!;
+          const cnt = p.trailCount[id]!;
+          const head = p.trailHead[id]!;
+          const base = id * 7;
+          let px = p.x[id]!;
+          let py = p.y[id]!;
+          for (let n = 0; n < cnt; n++) {
+            const slot = (head - 1 - n + 7) % 7;
+            const nx = p.trailX[base + slot]!;
+            const ny = p.trailY[base + slot]!;
+            const d = Math.hypot(px - nx, py - ny);
+            if (d > maxJump) maxJump = d;
+            px = nx;
+            py = ny;
+          }
+        }
+        return { active: p.activeCount, maxJump };
+      });
+      expect(streakCheck.active).toBeGreaterThanOrEqual(4);
+      expect(streakCheck.maxJump).toBeLessThanOrEqual(120);
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm10-no-streak.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 2. m10-pickups-chest.png: ?zoom=1.8 showcase of all 6 v2 hand-drawn pickups + v2 prop_chest
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?autostart=1&zoom=1.8');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 4),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        api.debugSetTickerPaused(true);
+        w.enemies.reset();
+        w.projectiles.reset();
+        w.pickups.reset();
+        w.gems.reset();
+        w.breakables.reset();
+        const hx = w.hero.x;
+        const hy = w.hero.y;
+
+        // Place hand-drawn Boss Chest above-right of Feiyin
+        w.chest.active = true;
+        w.chest.fromBoss = true;
+        w.chest.x = hx + 95;
+        w.chest.y = hy - 22;
+        w.chest.bobPhase = 0.6;
+
+        // Place XP gem + 5 pickups cleanly in front row
+        const gid = w.gems.alloc();
+        w.gems.x[gid] = hx - 165;
+        w.gems.y[gid] = hy + 48;
+        w.gems.prevX[gid] = w.gems.x[gid]!;
+        w.gems.prevY[gid] = w.gems.y[gid]!;
+        w.gems.value[gid] = 25;
+
+        const xs = [-105, -45, 15, 75, 135];
+        for (let k = 0; k < 5; k++) {
+          const pid = w.pickups.alloc();
+          w.pickups.kind[pid] = k;
+          w.pickups.x[pid] = hx + xs[k]!;
+          w.pickups.y[pid] = hy + 56;
+          w.pickups.phase[pid] = 0.7;
+        }
+        api.debugStepFrames(2);
+      });
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm10-pickups-chest.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 3. m10-friend-vs-foe.png: Friendly cyan/gold skills vs Kappa/Elite/Boss dark-purple/crimson danger projectiles
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?vfx=demo');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 4),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        api.debugSetTickerPaused(true);
+        // Spawn Boss Aka-Oni + Kappa volley clearly on the open right half (outside center Yin-Yang/ult ring)
+        w.boss.active = true;
+        w.boss.x = 430;
+        w.boss.y = -65;
+        w.boss.prevX = 430;
+        w.boss.prevY = -65;
+        w.boss.aiState = 'fan_cast';
+        w.boss.stateTimer = 0.15;
+
+        for (let i = 0; i < 10; i++) {
+          const pid = w.projectiles.alloc();
+          if (pid === -1) break;
+          const isBossOrb = i < 5;
+          const ang = isBossOrb ? Math.PI + (i - 2) * 0.26 : Math.PI + (i - 7) * 0.26;
+          const originX = isBossOrb ? 405 : 375;
+          const originY = isBossOrb ? -65 : 105;
+          w.projectiles.kind[pid] = isBossOrb ? 3 : 2;
+          w.projectiles.level[pid] = 1;
+          w.projectiles.x[pid] = originX + Math.cos(ang) * 58;
+          w.projectiles.y[pid] = originY + Math.sin(ang) * 75;
+          w.projectiles.prevX[pid] = w.projectiles.x[pid]!;
+          w.projectiles.prevY[pid] = w.projectiles.y[pid]!;
+          w.projectiles.vx[pid] = Math.cos(ang) * 165;
+          w.projectiles.vy[pid] = Math.sin(ang) * 165;
+          w.projectiles.speed[pid] = 165;
+          w.projectiles.damage[pid] = 12;
+          w.projectiles.radius[pid] = 7;
+          w.projectiles.life[pid] = 2.0;
+          w.projectiles.maxLife[pid] = 2.0;
+          w.projectiles.pierce[pid] = 1;
+        }
+        api.debugStepFrames(8);
+      });
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm10-friend-vs-foe.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 4. m10-return-title.png: 5s combat -> Esc -> Return to Title -> verify clean title background
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+
+      await page.goto('/?autostart=1');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 5),
+      );
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugStepFrames(300));
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#pause-modal.open');
+      await page.click('#btn-pause-title');
+      await page.waitForFunction(() => window.__SPIRIT_PACT__?.getScreen() === 'title');
+      await page.waitForTimeout(250);
+      await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm10-return-title.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 5. m10-stress-500.png: 500 enemies 1x/2x DPR perf < 8ms
+    {
+      for (const dpr of [1, 2]) {
+        const ctx = await browser.newContext({
+          viewport: { width: 1280, height: 720 },
+          deviceScaleFactor: dpr,
+        });
+        const page = await ctx.newPage();
+        await page.goto('/?stress=500');
+        await page.waitForFunction(() =>
+          Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().enemyCount >= 500),
+        );
+        await page.waitForTimeout(500);
+        await page.evaluate(() => window.__SPIRIT_PACT__!.resetPerfStats());
+        await page.waitForTimeout(3500);
+        const perf = await page.evaluate(() => window.__SPIRIT_PACT__!.getPerfStats());
+        console.log(`M10 500-enemy ${dpr}x DPR perf:`, JSON.stringify(perf));
+        expect(perf.avgWorkMs).toBeLessThan(8);
+        if (dpr === 1) {
+          await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm10-stress-500.png') });
         }
         await ctx.close();
       }

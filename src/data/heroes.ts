@@ -13,7 +13,9 @@ export interface HeroPalette {
 export interface HeroDefinition {
   id: HeroId;
   name: string;
+  nameEn: string;
   title: string;
+  titleEn: string;
   maxHp: number;
   moveSpeed: number; // px/s
   dashSpeed: number; // px/s
@@ -28,7 +30,9 @@ export interface HeroDefinition {
 export const HERO_MIKO: HeroDefinition = {
   id: 'hero_miko',
   name: '绯音',
+  nameEn: 'Feiyin',
   title: '霓夜阴阳巫女',
+  titleEn: 'Neon Shrine Maiden',
   maxHp: 100,
   moveSpeed: 245,
   dashSpeed: 760,
@@ -54,7 +58,9 @@ export const HEROES: Record<HeroId, HeroDefinition> = {
     ...HERO_MIKO,
     id: 'hero_ronin',
     name: '夜刃',
+    nameEn: 'Yoruha',
     title: '墨影浪人',
+    titleEn: 'Inkshadow Ronin',
     moveSpeed: 265,
     palette: {
       primary: 0x2f5fff,
@@ -70,7 +76,9 @@ export const HEROES: Record<HeroId, HeroDefinition> = {
     ...HERO_MIKO,
     id: 'hero_kitsune',
     name: '青狐',
+    nameEn: 'Aoko',
     title: '狐火咒师',
+    titleEn: 'Foxfire Conjurer',
     moveSpeed: 250,
     palette: {
       primary: 0x9b5cff,

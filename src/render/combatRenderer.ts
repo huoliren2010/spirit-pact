@@ -22,6 +22,7 @@ import {
   MAX_SHARDS,
   PROJ_BLADE,
   PROJ_BOSS_ORB,
+  PROJ_ENEMY_WATER,
   PROJ_TALISMAN,
   TRAIL_NODES,
 } from '../sim/pools.ts';
@@ -44,9 +45,9 @@ const ENEMY_TEX_SPECS = [
 ] as const;
 const BOSS_SCALE = 0.96;
 
-const TALISMAN_LV_TINTS = [0xffffff, 0xffd36b, 0xff7a59, 0x3df5ff, 0xfff3b0] as const;
-const BLADE_LV_TINTS = [0xffffff, 0x7dd3fc, 0xa78bfa, 0x3df5ff, 0xffd36b] as const;
-const FOX_LV_TINTS = [0xffffff, 0x7dd3fc, 0xffd36b, 0xff7a59, 0xff3d6e] as const;
+const TALISMAN_LV_TINTS = [0xffffff, 0xfff3b0, 0xffd36b, 0x7df9ff, 0x3df5ff] as const;
+const BLADE_LV_TINTS = [0xffffff, 0x7df9ff, 0x3df5ff, 0xbae6fd, 0xffd36b] as const;
+const FOX_LV_TINTS = [0xffffff, 0xffd36b, 0x7df9ff, 0xffb74d, 0xffe875] as const;
 
 function packRgbaTint(rgb: number, alpha01: number): number {
   const a = Math.max(0, Math.min(255, Math.round(alpha01 * 255)));
@@ -103,7 +104,10 @@ export class CombatRenderer {
   private readonly bossShadow: Sprite;
   private readonly bossSprite: Sprite;
   private readonly bossPhaseAura = new Graphics();
-  private readonly chestGfx = new Graphics();
+  private readonly chestShadow: Sprite;
+  private readonly chestGlow: Sprite;
+  private readonly chestSprite: Sprite;
+  private readonly chestTex: Texture;
   private readonly breakableSprites: Sprite[] = [];
   private readonly breakableShadows: Sprite[] = [];
   private readonly breakableGlows: Sprite[] = [];
@@ -157,6 +161,7 @@ export class CombatRenderer {
     this.crateFlashTex = req('prop_crate_flash');
     this.smallLanternTex = req('prop_small_lantern');
     this.smallLanternFlashTex = req('prop_small_lantern_flash');
+    this.chestTex = req('prop_chest');
     this.pickupTexs = [
       req('pickup_heal_pill'),
       req('pickup_magnet'),
@@ -361,7 +366,27 @@ export class CombatRenderer {
     this.bossContainer.addChild(this.bossSprite);
     this.bossContainer.visible = false;
 
-    this.chestContainer.addChild(this.chestGfx);
+    this.chestShadow = new Sprite(this.shadowTex);
+    this.chestShadow.anchor.set(0.5);
+    this.chestShadow.scale.set(1.15, 0.72);
+    this.chestShadow.position.set(0, 6);
+    this.chestShadow.alpha = 0.72;
+
+    this.chestGlow = new Sprite(this.softGlowTex);
+    this.chestGlow.anchor.set(0.5);
+    this.chestGlow.blendMode = 'add';
+    this.chestGlow.tint = 0xffd36b;
+    this.chestGlow.scale.set(0.95);
+    this.chestGlow.position.set(0, -24);
+    this.chestGlow.alpha = 0.45;
+
+    this.chestSprite = new Sprite(this.chestTex);
+    this.chestSprite.anchor.set(0.5, 0.86);
+    this.chestSprite.scale.set(0.68);
+
+    this.chestContainer.addChild(this.chestShadow);
+    this.chestContainer.addChild(this.chestGlow);
+    this.chestContainer.addChild(this.chestSprite);
     this.chestContainer.visible = false;
   }
 
@@ -579,7 +604,7 @@ export class CombatRenderer {
       const p = this.gemPool[visCount++]!;
       p.x = rx;
       p.y = ry + Math.sin(g.phase[id]!) * 2.5;
-      const sc = g.value[id]! >= 20 ? 1.55 : g.value[id]! >= 5 ? 1.18 : 0.92;
+      const sc = g.value[id]! >= 20 ? 1.15 : g.value[id]! >= 5 ? 0.88 : 0.68;
       p.scaleX = sc;
       p.scaleY = sc;
       list[visCount - 1] = p;
@@ -638,6 +663,9 @@ export class CombatRenderer {
     const list = this.projectileLayer.particleChildren;
     let visCount = 0;
 
+    const maxEnemyTelegraphProj = world.enemies.activeCount >= 350 ? 12 : 52;
+    let enemyProjDrawn = 0;
+
     for (let i = 0; i < pPool.activeCount; i++) {
       const id = pPool.activeIds[i]!;
       const rx = lerp(pPool.prevX[id]!, pPool.x[id]!, alpha);
@@ -661,22 +689,42 @@ export class CombatRenderer {
       let tintRgb = 0xffffff;
       if (kind === PROJ_TALISMAN) {
         if (evoTag === 1) {
-          scale = 1.38;
-          tintRgb = 0x70f8ff;
+          scale = 0.98;
+          tintRgb = 0x9bf6ff;
         } else if (evoTag === 2) {
-          scale = 1.9;
-          tintRgb = 0xf0abfc;
+          // 破魔符: 圣洁鎏金白芯神光箭 (no purple)
+          scale = 1.32;
+          tintRgb = 0xffe875;
         } else {
-          scale = 1 + (lv - 1) * 0.14 + (lv === 5 ? 0.08 : 0);
+          scale = 0.78 + (lv - 1) * 0.08;
           tintRgb = TALISMAN_LV_TINTS[lv - 1] ?? 0xffffff;
         }
       } else if (kind === PROJ_BLADE) {
         if (evoTag === 3) {
-          scale = 1.72;
+          scale = 1.25;
           tintRgb = 0xffe875;
         } else {
-          scale = 0.95 + (lv - 1) * 0.16 + (lv === 5 ? 0.1 : 0);
+          scale = 0.75 + (lv - 1) * 0.09;
           tintRgb = BLADE_LV_TINTS[lv - 1] ?? 0xffffff;
+        }
+      } else if (kind === PROJ_ENEMY_WATER || kind === PROJ_BOSS_ORB) {
+        scale = kind === PROJ_BOSS_ORB ? 0.96 : 0.86;
+        tintRgb = kind === PROJ_BOSS_ORB ? 0xffffff : 0xf0abfc;
+        if (enemyProjDrawn < maxEnemyTelegraphProj) {
+          enemyProjDrawn++;
+          const dangerR = kind === PROJ_BOSS_ORB ? 22 : 18;
+          const pulse = 0.85 + 0.15 * Math.sin(world.elapsedSec * 18 + id);
+          // High-contrast bullet-hell dark shadow halo + vivid crimson/toxic-purple neon ring
+          this.slamTelegraphGfx
+            .circle(rx, ry, dangerR + 3)
+            .fill({ color: 0x0d0210, alpha: 0.88 });
+          this.deathWhiteFlashGfx
+            .circle(rx, ry, dangerR)
+            .stroke({
+              width: kind === PROJ_BOSS_ORB ? 3.4 : 3.0,
+              color: kind === PROJ_BOSS_ORB ? 0xff1e42 : 0xe879f9,
+              alpha: 0.98 * pulse,
+            });
         }
       }
 
@@ -705,9 +753,9 @@ export class CombatRenderer {
         const bp = this.bladeRingPool[k]!;
         bp.x = hx + Math.cos(ang) * bStats.speedOrRadius;
         bp.y = hy + Math.sin(ang) * bStats.speedOrRadius;
-        bp.scaleX = 1.48;
-        bp.scaleY = 1.48;
-        bp.tint = packRgbaTint(0x3df5ff, 1);
+        bp.scaleX = 0.96;
+        bp.scaleY = 0.96;
+        bp.tint = packRgbaTint(0x7df9ff, 1);
         bp.rotation = ang + Math.PI * 0.5;
         list[visCount++] = bp;
       }
@@ -720,15 +768,15 @@ export class CombatRenderer {
       const count = Math.min(stats.count, this.foxfirePool.length);
       const fScale =
         evoFox === 'evo_kitsune_nine'
-          ? 2.05
+          ? 1.15
           : evoFox === 'evo_kitsune_thunder'
-            ? 1.55
-            : 0.9 + (foxLv - 1) * 0.15 + (foxLv === 5 ? 0.1 : 0);
+            ? 0.92
+            : 0.66 + (foxLv - 1) * 0.08;
       const fTintColor =
         evoFox === 'evo_kitsune_nine'
-          ? 0xff8095
+          ? 0xffd36b
           : evoFox === 'evo_kitsune_thunder'
-            ? 0xd8b4fe
+            ? 0x7df9ff
             : FOX_LV_TINTS[clamp(foxLv, 1, 5) - 1] ?? 0xffffff;
       const fTint = packRgbaTint(fTintColor, 1);
 
@@ -776,12 +824,12 @@ export class CombatRenderer {
           evoTag === 1
             ? 0x3df5ff
             : evoTag === 2
-              ? 0xe879f9
+              ? 0xffd36b
               : lv >= 5
                 ? 0x7df9ff
                 : lv >= 3
-                  ? 0xffd36b
-                  : 0xff4d6d;
+                  ? 0x3df5ff
+                  : 0xffd36b;
         const baseW = evoTag === 2 ? 7.5 : evoTag === 1 ? 4.4 : 2.2 + (lv - 1) * 0.7;
 
         // Outer additive glow halo around talisman head (capped alpha to prevent white-out)
@@ -796,6 +844,7 @@ export class CombatRenderer {
             const slot = (tHead - 1 - n + TRAIL_NODES) % TRAIL_NODES;
             const nx = pPool.trailX[baseOff + slot]!;
             const ny = pPool.trailY[baseOff + slot]!;
+            if (Math.hypot(prevTx - nx, prevTy - ny) > 120) break;
             const frac = 1 - n / TRAIL_NODES;
             this.additiveVfxGfx
               .moveTo(prevTx, prevTy)
@@ -805,30 +854,36 @@ export class CombatRenderer {
               this.additiveVfxGfx
                 .moveTo(prevTx, prevTy)
                 .lineTo(nx, ny)
-                .stroke({ width: Math.max(0.8, 2.5 * frac), color: 0xffe875, alpha: 0.82 * frac });
+                .stroke({ width: Math.max(0.8, 3.0 * frac), color: 0xffffff, alpha: 0.9 * frac });
             }
             prevTx = nx;
             prevTy = ny;
           }
         }
       } else {
-        // Boomerang Blade & Tempest Dash Slash curved crescent trails
+        // Boomerang Blade & Tempest Dash Slash curved crescent trails (explicit moveTo before every arc!)
         const bladeColor = evoTag === 3 ? 0xffd36b : 0x3df5ff;
         const spin = pPool.spin[id]!;
         if (evoTag === 3) {
-          // Large crossing gold-crimson X-slashes along dash path
+          const a1 = spin - 1.1;
+          const a2 = spin + Math.PI - 0.9;
           this.additiveVfxGfx
             .circle(rx, ry, 28)
             .fill({ color: 0xff4d6d, alpha: 0.22 })
-            .arc(rx, ry, 30, spin - 1.1, spin + 1.1)
+            .moveTo(rx + Math.cos(a1) * 30, ry + Math.sin(a1) * 30)
+            .arc(rx, ry, 30, a1, spin + 1.1)
             .stroke({ width: 5.5, color: 0xffd36b, alpha: 0.86 })
-            .arc(rx, ry, 24, spin + Math.PI - 0.9, spin + Math.PI + 0.9)
+            .moveTo(rx + Math.cos(a2) * 24, ry + Math.sin(a2) * 24)
+            .arc(rx, ry, 24, a2, spin + Math.PI + 0.9)
             .stroke({ width: 3.5, color: 0xff4d6d, alpha: 0.78 });
         } else {
+          const br = 18 + lv * 2;
+          const aStart = spin - 1.25;
           this.additiveVfxGfx
-            .circle(rx, ry, 18 + lv * 2)
+            .circle(rx, ry, br)
             .stroke({ width: 1.8, color: bladeColor, alpha: 0.35 })
-            .arc(rx, ry, 18 + lv * 2, spin - 1.25, spin + 0.45)
+            .moveTo(rx + Math.cos(aStart) * br, ry + Math.sin(aStart) * br)
+            .arc(rx, ry, br, aStart, spin + 0.45)
             .stroke({ width: 4.5 + lv * 0.6, color: bladeColor, alpha: 0.72 });
           if (tCount >= 2) {
             let prevTx = rx;
@@ -837,6 +892,7 @@ export class CombatRenderer {
               const slot = (tHead - 1 - n + TRAIL_NODES) % TRAIL_NODES;
               const nx = pPool.trailX[baseOff + slot]!;
               const ny = pPool.trailY[baseOff + slot]!;
+              if (Math.hypot(prevTx - nx, prevTy - ny) > 120) break;
               const frac = 1 - n / 6;
               this.additiveVfxGfx
                 .moveTo(prevTx, prevTy)
@@ -867,10 +923,14 @@ export class CombatRenderer {
       const count = Math.min(bStats.count, this.bladeRingPool.length);
       for (let k = 0; k < count; k++) {
         const ang = world.bladeRingAngle + (k / count) * Math.PI * 2;
+        const aOuter = ang - 0.85;
+        const aInner = ang - 0.65;
         this.additiveVfxGfx
-          .arc(hx, hy, r, ang - 0.85, ang + 0.12)
+          .moveTo(hx + Math.cos(aOuter) * r, hy + Math.sin(aOuter) * r)
+          .arc(hx, hy, r, aOuter, ang + 0.12)
           .stroke({ width: 10, color: 0x22d3ee, alpha: 0.55 })
-          .arc(hx, hy, r + 2, ang - 0.65, ang + 0.12)
+          .moveTo(hx + Math.cos(aInner) * (r + 2), hy + Math.sin(aInner) * (r + 2))
+          .arc(hx, hy, r + 2, aInner, ang + 0.12)
           .stroke({ width: 3.5, color: 0xe0f2fe, alpha: 0.88 });
       }
     }
@@ -883,16 +943,16 @@ export class CombatRenderer {
       const r = stats.speedOrRadius * 1.15;
       const glowColor =
         evoFox === 'evo_kitsune_nine'
-          ? 0xff4d6d
+          ? 0xffb74d
           : evoFox === 'evo_kitsune_thunder'
-            ? 0xc084fc
-            : 0xff8c24;
+            ? 0x3df5ff
+            : 0xffd36b;
       if (evoFox === 'evo_kitsune_nine') {
         this.additiveVfxGfx
           .circle(hx, hy, r)
-          .stroke({ width: 3.2, color: 0xff4d6d, alpha: 0.45 })
+          .stroke({ width: 3.2, color: 0xffd36b, alpha: 0.48 })
           .circle(hx, hy, r * 0.94)
-          .stroke({ width: 1.5, color: 0xffd36b, alpha: 0.36 });
+          .stroke({ width: 1.5, color: 0xffe875, alpha: 0.4 });
       }
       for (let k = 0; k < count; k++) {
         const ang = world.foxfireAngle + (k / count) * Math.PI * 2;
@@ -916,7 +976,7 @@ export class CombatRenderer {
       }
     }
 
-    // 4. Thunder Kitsune dual-layer jagged forked lightning chains
+    // 4. Thunder Kitsune high-contrast ice-cyan + pure-white forked lightning chains (zero purple overlap)
     for (const arc of world.chainLightningArcs) {
       const a = clamp(arc.life / 0.14, 0, 1);
       const dx = arc.x2 - arc.x1;
@@ -938,18 +998,18 @@ export class CombatRenderer {
         .lineTo(p2x, p2y)
         .lineTo(p3x, p3y)
         .lineTo(arc.x2, arc.y2)
-        .stroke({ width: 8, color: 0xc084fc, alpha: a * 0.78 })
+        .stroke({ width: 8.5, color: 0x3df5ff, alpha: a * 0.82 })
         .moveTo(p2x, p2y)
         .lineTo(branchX, branchY)
-        .stroke({ width: 4.5, color: 0xc084fc, alpha: a * 0.65 })
+        .stroke({ width: 4.8, color: 0x3df5ff, alpha: a * 0.72 })
         .moveTo(arc.x1, arc.y1)
         .lineTo(p1x, p1y)
         .lineTo(p2x, p2y)
         .lineTo(p3x, p3y)
         .lineTo(arc.x2, arc.y2)
-        .stroke({ width: 2.5, color: 0xffffff, alpha: a })
+        .stroke({ width: 2.8, color: 0xffffff, alpha: a })
         .circle(arc.x2, arc.y2, 18 * (1.2 - a * 0.4))
-        .stroke({ width: 2.5, color: 0xe9d5ff, alpha: a * 0.85 });
+        .stroke({ width: 2.5, color: 0x7df9ff, alpha: a * 0.9 });
     }
 
     // 5. Bagua Rune Bursts (千符雨 / 破魔符 impacts)
@@ -986,6 +1046,7 @@ export class CombatRenderer {
         .fill({ color: 0x09061a, alpha: ua * 0.28 })
         .circle(ux, uy, yyR)
         .fill({ color: 0x0f172a, alpha: ua * 0.72 })
+        .moveTo(ux + Math.cos(spin) * yyR, uy + Math.sin(spin) * yyR)
         .arc(ux, uy, yyR, spin, spin + Math.PI)
         .fill({ color: 0xb91c1c, alpha: ua * 0.72 })
         .circle(ux + cSpin * (yyR * 0.5), uy + sSpin * (yyR * 0.5), yyR * 0.5)
@@ -1033,6 +1094,14 @@ export class CombatRenderer {
           .lineTo(px, py - pillarH)
           .stroke({ width: 4 * ua, color: 0xffffff, alpha: ua * 0.68 });
       }
+
+      // Expanding cyan-gold shockwave ring around Ultimate
+      const shockR = radius * (0.45 + ut * 1.15);
+      this.additiveVfxGfx
+        .circle(ux, uy, shockR)
+        .stroke({ width: 4.5 * ua, color: 0x3df5ff, alpha: ua * 0.72 })
+        .circle(ux, uy, shockR * 0.94)
+        .stroke({ width: 2.2 * ua, color: 0xffd36b, alpha: ua * 0.8 });
     }
     // Wind-Thunder Vortex pulse
     if (world.vortexPulseTimer > 0) {
@@ -1311,24 +1380,15 @@ export class CombatRenderer {
       this.bossContainer.visible = false;
     }
 
-    this.chestGfx.clear();
     if (world.chest.active) {
       this.chestContainer.visible = true;
       const cy = Math.sin(world.chest.bobPhase) * 3;
       this.chestContainer.position.set(world.chest.x, world.chest.y);
       this.chestContainer.zIndex = world.chest.y;
-      this.chestGfx
-        .ellipse(0, 6, 24, 9)
-        .fill({ color: 0x050814, alpha: 0.65 })
-        .circle(0, -10 + cy, 32)
-        .fill({ color: 0xffd36b, alpha: 0.22 })
-        .roundRect(-18, -18 + cy, 36, 22, 4)
-        .fill({ color: 0x7c2d12 })
-        .stroke({ width: 2, color: 0xffd36b })
-        .rect(-18, -11 + cy, 36, 5)
-        .fill({ color: 0xffd36b })
-        .circle(0, -8 + cy, 3.8)
-        .fill({ color: 0x3df5ff });
+      this.chestSprite.position.set(0, cy);
+      this.chestGlow.position.set(0, -24 + cy);
+      this.chestGlow.alpha = 0.38 + Math.sin(world.chest.bobPhase * 1.6) * 0.14;
+      this.chestGlow.scale.set(0.92 + Math.sin(world.chest.bobPhase * 1.6) * 0.08);
     } else {
       this.chestContainer.visible = false;
     }
@@ -1418,6 +1478,39 @@ export class CombatRenderer {
       if (!t.visible) break;
       t.visible = false;
     }
+  }
+
+  clearAll(): void {
+    this.enemyLayer.particleChildren.length = 0;
+    this.enemyLayer.update();
+    this.shadowLayer.particleChildren.length = 0;
+    this.shadowLayer.update();
+    this.gemLayer.particleChildren.length = 0;
+    this.gemLayer.update();
+    this.shardLayer.particleChildren.length = 0;
+    this.shardLayer.update();
+    this.projectileLayer.particleChildren.length = 0;
+    this.projectileLayer.update();
+
+    for (const s of this.breakableSprites) s.visible = false;
+    for (const s of this.breakableShadows) s.visible = false;
+    for (const s of this.breakableGlows) s.visible = false;
+    for (const s of this.pickupSprites) s.visible = false;
+    for (const s of this.pickupShadows) s.visible = false;
+    for (const s of this.pickupGlows) s.visible = false;
+    for (const s of this.eliteRingSprites) s.visible = false;
+    for (const s of this.burstSprites) s.visible = false;
+    for (const t of this.damageTexts) t.visible = false;
+
+    this.levelUpRingSprite.visible = false;
+    this.bossContainer.visible = false;
+    this.chestContainer.visible = false;
+    this.slamTelegraphGfx.clear();
+    this.synergyFxGfx.clear();
+    this.additiveVfxGfx.clear();
+    this.deathWhiteFlashGfx.clear();
+    this.pickupPulseGfx.clear();
+    this.bossPhaseAura.clear();
   }
 
   destroy(): void {

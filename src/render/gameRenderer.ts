@@ -111,6 +111,8 @@ export class GameRenderer {
 
   resetEffects(): void {
     this.fxPlayer.clear();
+    this.combat.clearAll();
+    this.heroPuppet.resetVisualState(0, 0, 1);
   }
 
   renderAmbientMenu(frameDt: number): void {
@@ -127,9 +129,7 @@ export class GameRenderer {
     );
 
     this.heroPuppet.root.visible = false;
-    this.combat.bossContainer.visible = false;
-    this.combat.chestContainer.visible = false;
-    this.combat.slamTelegraphGfx.clear();
+    this.combat.clearAll();
 
     this.floor.update(
       camX,

@@ -39,10 +39,14 @@ interface FireflyParticle {
 const PETAL_COUNT = 26;
 const FIREFLY_COUNT = 18;
 
+function posMod(v: number, m: number): number {
+  return ((v % m) + m) % m;
+}
+
 /**
- * M9 Living Night-Market Floor:
+ * M9/M10 Living Night-Market Floor:
  * - Deterministic shared prop placements synced with obstacle base colliders
- * - Pooled drifting sakura petals + warm-gold / neon-cyan fireflies + lantern sway
+ * - Hand-drawn notched sakura petals + warm-gold / neon-cyan fireflies with camera parallax
  */
 export class NightMarketFloor {
   readonly floorLayer = new Container();
@@ -54,6 +58,9 @@ export class NightMarketFloor {
   private readonly fireflies: FireflyParticle[] = [];
   private viewW = 1280;
   private viewH = 720;
+  private prevCamX = 0;
+  private prevCamY = 0;
+  private hasPrevCam = false;
 
   constructor(
     width: number,
@@ -72,20 +79,30 @@ export class NightMarketFloor {
     });
     this.floorLayer.addChild(this.tiling);
 
-    // Pooled Sakura petals (screen-space drift)
+    // Pooled Sakura petals with soft hand-drawn notched petal silhouette & inner blush vein
     for (let i = 0; i < PETAL_COUNT; i++) {
       const g = new Graphics();
-      g.ellipse(0, 0, 5.2, 2.7).fill({ color: i % 3 === 0 ? 0xffb3cf : 0xff7aa8, alpha: 0.85 });
+      const mainColor = i % 3 === 0 ? 0xffc4da : i % 3 === 1 ? 0xff9ec2 : 0xffb3cf;
+      g.moveTo(-5.5, 0)
+        .quadraticCurveTo(-2.2, -3.8, 3.6, -2.9)
+        .lineTo(2.1, 0)
+        .lineTo(3.6, 2.9)
+        .quadraticCurveTo(-2.2, 3.8, -5.5, 0)
+        .fill({ color: mainColor, alpha: 0.72 })
+        .stroke({ width: 0.9, color: 0xf472b6, alpha: 0.45 })
+        .moveTo(-3.2, 0)
+        .lineTo(1.2, 0)
+        .stroke({ width: 0.8, color: 0xffe4ee, alpha: 0.55 });
       this.ambientOverlayLayer.addChild(g);
       this.petals.push({
         gfx: g,
-        x: ((i * 173) % 1280),
-        y: ((i * 97) % 720),
+        x: (i * 173) % 1280,
+        y: (i * 97) % 720,
         vx: -24 - (i % 5) * 6,
         vy: 28 + (i % 4) * 7,
         phase: i * 0.7,
         rotSpeed: (i % 2 === 0 ? 1 : -1) * (1.8 + (i % 4) * 0.4),
-        scale: 0.75 + (i % 4) * 0.18,
+        scale: 0.8 + (i % 4) * 0.16,
       });
     }
 
@@ -182,28 +199,35 @@ export class NightMarketFloor {
       this.propPool[i]!.container.visible = false;
     }
 
-    // Update drifting Sakura petals & glowing fireflies across viewport
+    // Update drifting Sakura petals & glowing fireflies with world-parallax camera offset & positive wrapping
     const dt = Math.min(0.05, Math.max(0.001, frameDt));
+    const camDx = this.hasPrevCam ? (cameraX - this.prevCamX) * zoom : 0;
+    const camDy = this.hasPrevCam ? (cameraY - this.prevCamY) * zoom : 0;
+    this.prevCamX = cameraX;
+    this.prevCamY = cameraY;
+    this.hasPrevCam = true;
+
+    const spanW = this.viewW + 40;
+    const spanH = this.viewH + 40;
     for (let i = 0; i < this.petals.length; i++) {
       const p = this.petals[i]!;
       p.phase += dt * 2.2;
-      p.x += (p.vx + Math.sin(p.phase) * 14) * dt;
-      p.y += p.vy * dt;
-      if (p.x < -20) p.x += this.viewW + 40;
-      if (p.y > this.viewH + 20) {
-        p.y -= this.viewH + 40;
-        p.x = ((p.x + 170) % (this.viewW + 40)) - 20;
-      }
+      p.x = posMod(p.x + (p.vx + Math.sin(p.phase) * 14) * dt - camDx * 0.65 + 20, spanW) - 20;
+      p.y = posMod(p.y + p.vy * dt - camDy * 0.65 + 20, spanH) - 20;
       p.gfx.position.set(p.x, p.y);
       p.gfx.rotation += p.rotSpeed * dt;
-      p.gfx.scale.set(p.scale, p.scale * (0.6 + 0.4 * Math.abs(Math.cos(p.phase))));
+      p.gfx.scale.set(p.scale, p.scale * (0.62 + 0.38 * Math.abs(Math.cos(p.phase))));
     }
 
     for (let i = 0; i < this.fireflies.length; i++) {
       const f = this.fireflies[i]!;
       f.phase += dt * f.speed;
-      const fx = ((f.baseX / 1280) * this.viewW + Math.cos(f.phase) * f.radius) % this.viewW;
-      const fy = ((f.baseY / 720) * this.viewH + Math.sin(f.phase * 1.3) * f.radius * 0.65) % this.viewH;
+      const worldParallaxX =
+        (f.baseX / 1280) * this.viewW + Math.cos(f.phase) * f.radius - cameraX * zoom * 0.85;
+      const worldParallaxY =
+        (f.baseY / 720) * this.viewH + Math.sin(f.phase * 1.3) * f.radius * 0.65 - cameraY * zoom * 0.85;
+      const fx = posMod(worldParallaxX, this.viewW);
+      const fy = posMod(worldParallaxY, this.viewH);
       f.sprite.position.set(fx, fy);
       f.sprite.alpha = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(f.phase * 2.4));
     }

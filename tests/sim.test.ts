@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AudioEngine, BGM_LOOP_STEPS, MAX_ACTIVE_VOICES, PENTATONIC_HZ } from '../src/audio/audioEngine.ts';
 import { ENEMIES, computeKnockbackImpulse } from '../src/data/enemies.ts';
-import { HERO_MIKO } from '../src/data/heroes.ts';
+import { HEROES, HERO_MIKO } from '../src/data/heroes.ts';
 import { getPropAtCell, queryObstaclesAround } from '../src/data/obstacles.ts';
 import {
   computeStardustEarned,
@@ -14,6 +14,7 @@ import {
   type StorageLike,
 } from '../src/data/save.ts';
 import {
+  WAVE_PHASES,
   getWavePhaseAt,
   isHordeWaveAt,
   pickWeightedEnemy,
@@ -41,10 +42,17 @@ import {
 } from '../src/sim/heroSim.ts';
 import { combineInputAxes, normalizeInputVector } from '../src/sim/input.ts';
 import { solveTwoBoneIK } from '../src/sim/math.ts';
-import { PROJ_ENEMY_WATER } from '../src/sim/pools.ts';
+import { PROJ_ENEMY_WATER, ProjectilePool } from '../src/sim/pools.ts';
 import { pickThreeUpgrades, xpToNextLevel } from '../src/sim/progression.ts';
 import { SpatialHash } from '../src/sim/spatialHash.ts';
 import {
+  BREAKABLE_DROP_CHANCE,
+  BREAKABLE_MAX_ACTIVE,
+  BREAKABLE_SPAWN_INTERVAL_SEC,
+  ELITE_CHEST_CHARM_CHANCE,
+  ELITE_CHEST_COOLDOWN_SEC,
+  ELITE_CHEST_DROP_CHANCE,
+  ELITE_HEAL_DROP_CHANCE,
   NORMAL_ENEMY_HEAL_DROP_CHANCE,
   rollBreakableDrop,
   rollNormalEnemyHealDrop,
@@ -57,6 +65,7 @@ import {
   hitEnemy,
   recordGemPickup,
   refreshActiveSynergies,
+  resetWorldSim,
   selectUpgradeChoice,
   spawnBreakable,
   spawnEnemy,
@@ -452,13 +461,23 @@ describe('M7 Juice & Enemy Diversity', () => {
     expect(recordGemPickup(world)).toBe(0);
   });
 
-  it('introduces new enemies across wave phases and triggers horde windows at 2:30, 7:00 & 8:00', () => {
-    expect(getWavePhaseAt(50).introduceKind).toBe('e_umbrella');
-    expect(getWavePhaseAt(115).introduceKind).toBe('e_kappa');
-    expect(getWavePhaseAt(175).introduceKind).toBe('e_noh_mask');
-    expect(getWavePhaseAt(220).introduceKind).toBe('e_tengu');
-    expect(getWavePhaseAt(250).introduceKind).toBe('e_skeleton');
-    expect(getWavePhaseAt(310).introduceKind).toBe('e_faceless');
+  it('introduces new enemies strictly matching first appearance and triggers horde windows at 2:30, 7:00 & 8:00', () => {
+    expect(getWavePhaseAt(35).introduceKind).toBe('e_umbrella');
+    expect(getWavePhaseAt(60).introduceKind).toBe('e_kappa');
+    expect(getWavePhaseAt(95).introduceKind).toBe('e_skeleton');
+    expect(getWavePhaseAt(150).introduceKind).toBe('e_noh_mask');
+    expect(getWavePhaseAt(200).introduceKind).toBe('e_tengu');
+    expect(getWavePhaseAt(260).introduceKind).toBe('e_faceless');
+
+    // Verify every introduceKind appears for the VERY FIRST time in that exact phase
+    const seen = new Set<string>();
+    for (const phase of WAVE_PHASES) {
+      if (phase.introduceKind) {
+        expect(seen.has(phase.introduceKind)).toBe(false);
+        expect(phase.entries.some((e) => e.kind === phase.introduceKind)).toBe(true);
+      }
+      for (const e of phase.entries) seen.add(e.kind);
+    }
 
     expect(isHordeWaveAt(149)).toBe(false);
     expect(isHordeWaveAt(150)).toBe(true);
@@ -558,27 +577,30 @@ describe('M8 Hero Motion: Smooth Accel/Decel, 180-turn Brake & Zero Foot Slip', 
   });
 });
 
-describe('M8 Part 2: Crimson Pill, Breakables, Pickup Effects & No-Heal Level-Up', () => {
-  it('verifies 1.5% normal heal drop, 100% elite heal drop, and breakable 50/20/15/15 drop table', () => {
-    expect(NORMAL_ENEMY_HEAL_DROP_CHANCE).toBeCloseTo(0.015, 5);
-    expect(rollNormalEnemyHealDrop(0.01)).toBe(true);
-    expect(rollNormalEnemyHealDrop(0.02)).toBe(false);
+describe('M8/M10 Part 2: Crimson Pill, Breakables, Pickup Effects & Reduced Drop Rates', () => {
+  it('verifies 0.4% normal heal drop, 28% elite heal drop, 100% Wisp King drop, and 38/32/18/12 breakable drop table', () => {
+    expect(NORMAL_ENEMY_HEAL_DROP_CHANCE).toBeCloseTo(0.004, 5);
+    expect(rollNormalEnemyHealDrop(0.003)).toBe(true);
+    expect(rollNormalEnemyHealDrop(0.005)).toBe(false);
 
-    expect(rollBreakableDrop(0.25)).toBe('heal_pill');
-    expect(rollBreakableDrop(0.55)).toBe('magnet');
-    expect(rollBreakableDrop(0.75)).toBe('talisman_bomb');
-    expect(rollBreakableDrop(0.92)).toBe('stardust_coin');
+    expect(rollBreakableDrop(0.2)).toBe('heal_pill');
+    expect(rollBreakableDrop(0.5)).toBe('stardust_coin');
+    expect(rollBreakableDrop(0.78)).toBe('magnet');
+    expect(rollBreakableDrop(0.95)).toBe('talisman_bomb');
 
-    const world = createWorldSim(HERO_MIKO);
+    // Wisp King (isCharmDropper) always drops evolve_charm + heal_pill
+    const world = createWorldSim(HERO_MIKO, { seed: 777 });
     world.pickups.reset();
-    const eliteId = spawnEnemy(world, 'e_lantern', 90, 0, 1, { isElite: true });
-    hitEnemy(world, eliteId, 9999, 1, 0, 100, 0xffffff, false);
-    expect(world.pickups.activeCount).toBe(1);
-    expect(world.pickups.kind[world.pickups.activeIds[0]!]).toBe(0); // heal_pill
+    const wispKingId = spawnEnemy(world, 'e_tengu', 90, 0, 1, {
+      isElite: true,
+      isCharmDropper: true,
+    });
+    hitEnemy(world, wispKingId, 9999, 1, 0, 100, 0xffffff, false);
+    expect(world.pickups.activeCount).toBe(2);
   });
 
   it('shatters breakables after 2 hits, magnetizes all gems, heals 20% on pill, and does not heal on level up', () => {
-    const world = createWorldSim(HERO_MIKO);
+    const world = createWorldSim(HERO_MIKO, { seed: 101 });
     world.breakables.reset();
     world.pickups.reset();
 
@@ -587,7 +609,7 @@ describe('M8 Part 2: Crimson Pill, Breakables, Pickup Effects & No-Heal Level-Up
     expect(world.breakables.activeCount).toBe(1);
     expect(hitBreakable(world, bid, 1)).toBe(true);
     expect(world.breakables.activeCount).toBe(0);
-    expect(world.pickups.activeCount).toBe(1);
+    expect(world.pickups.activeCount).toBeLessThanOrEqual(1);
 
     // Low HP + Crimson Pill heals 20%
     world.hero.hp = 20;
@@ -904,6 +926,48 @@ describe('M9 Part 2: Melee/Boss Perfect Dodge & Prop Base Obstacles with Dash Ph
   });
 });
 
+describe('M9.1 Part 1: Zero-Bug Pool Trails, Reset Seed, Hero EN & Visible-Area Obstacle Collisions', () => {
+  it('zeroes ProjectilePool trailCount and trailHead on alloc() and reset()', () => {
+    const pool = new ProjectilePool();
+    const id = pool.alloc();
+    expect(id).toBeGreaterThanOrEqual(0);
+    pool.trailCount[id] = 7;
+    pool.trailHead[id] = 4;
+    pool.free(id);
+    const id2 = pool.alloc();
+    expect(id2).toBe(id);
+    expect(pool.trailCount[id2]).toBe(0);
+    expect(pool.trailHead[id2]).toBe(0);
+
+    pool.trailCount[id2] = 5;
+    pool.reset();
+    expect(pool.trailCount[id2]).toBe(0);
+    expect(pool.trailHead[id2]).toBe(0);
+  });
+
+  it('uses dynamic non-hardcoded rngState and spawns 1 crate on resetWorldSim', async () => {
+    const w1 = createWorldSim(HERO_MIKO);
+    await new Promise((r) => setTimeout(r, 4));
+    const seedBefore = w1.rngState;
+    resetWorldSim(w1);
+    expect(w1.breakables.activeCount).toBe(1);
+    expect(w1.rngState).not.toBe(2463534242);
+    expect(w1.rngState).not.toBe(seedBefore);
+
+    resetWorldSim(w1, undefined, undefined, 123456);
+    const detA = w1.rngState;
+    resetWorldSim(w1, undefined, undefined, 123456);
+    expect(w1.rngState).toBe(detA);
+  });
+
+  it('provides English names and titles for all heroes', () => {
+    for (const h of Object.values(HEROES)) {
+      expect(h.nameEn.length).toBeGreaterThan(0);
+      expect(h.titleEn.length).toBeGreaterThan(0);
+    }
+  });
+});
+
 describe('M9 Part 4: 10-Stage Escalation, Shura Difficulty & Boss Anti-Spawn-Camp', () => {
   it('progresses monotonically across 2:00 -> 5:00 -> 9:30 with uncapped 10 stages', () => {
     const p2m = getWavePhaseAt(120);
@@ -956,5 +1020,48 @@ describe('M9 Part 4: 10-Stage Escalation, Shura Difficulty & Boss Anti-Spawn-Cam
     stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
     expect(world.bossFireZones.length).toBe(1);
     expect(world.bossFireZones[0]!.life).toBeCloseTo(4.0, 1);
+  });
+});
+
+describe('M10 Part 3: Tuned Drop Rates, Elite Chest 45s Cooldown & Boss Guaranteed Charm', () => {
+  it('enforces M10 nerfed drop constants and breakable 22s/max-4 pacing', () => {
+    expect(NORMAL_ENEMY_HEAL_DROP_CHANCE).toBe(0.004);
+    expect(ELITE_HEAL_DROP_CHANCE).toBe(0.28);
+    expect(ELITE_CHEST_DROP_CHANCE).toBe(0.12);
+    expect(ELITE_CHEST_COOLDOWN_SEC).toBe(45);
+    expect(ELITE_CHEST_CHARM_CHANCE).toBe(0.35);
+    expect(BREAKABLE_SPAWN_INTERVAL_SEC).toBe(22);
+    expect(BREAKABLE_MAX_ACTIVE).toBe(4);
+    expect(BREAKABLE_DROP_CHANCE).toBe(0.55);
+  });
+
+  it('prevents consecutive elite chests within 45s cooldown and guarantees Boss chest Evolve Charm', () => {
+    const world = createWorldSim(HERO_MIKO, { seed: 42 });
+    world.chest.active = true;
+    world.chest.fromBoss = true;
+    world.phase = 'chest';
+    const beforeCharms = world.evolveCharms;
+    claimChestReward(world);
+    expect(world.evolveCharms).toBe(beforeCharms + 1);
+
+    // Trigger elite chest cooldown lock
+    world.eliteChestCooldown = ELITE_CHEST_COOLDOWN_SEC;
+    world.chest.active = false;
+    for (let i = 0; i < 30; i++) {
+      const eid = spawnEnemy(world, 'e_lantern', 120 + i, 0, 1, { isElite: true });
+      hitEnemy(world, eid, 9999, 1, 0, 100, 0xffffff, false);
+    }
+    expect(world.chest.active).toBe(false);
+  });
+
+  it('drops breakable items ~55% of the time across many breakables', () => {
+    const world = createWorldSim(HERO_MIKO, { seed: 999 });
+    world.pickups.reset();
+    for (let i = 0; i < 100; i++) {
+      const bid = spawnBreakable(world, 'crate', 100 + i * 2, 0);
+      hitBreakable(world, bid, 2);
+    }
+    expect(world.pickups.activeCount).toBeGreaterThan(35);
+    expect(world.pickups.activeCount).toBeLessThan(75);
   });
 });

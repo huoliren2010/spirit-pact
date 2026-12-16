@@ -822,7 +822,104 @@ function pointInPoly(px, py, poly) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Bake Combat Projectile / Gem / Foxfire / Burst sprites into the same Atlas
+// 5. Extract Hand-Drawn Pickups (pickups_v2_sheet.jpg) & Chest/Projectiles (chest_and_skills_sheet.jpg)
+// ---------------------------------------------------------------------------
+{
+  const pickupsImg = decodeImage(path.join(ART_DIR, 'pickups_v2_sheet.jpg'));
+  const pickupsKeyed = chromaKeyAndDespill(pickupsImg.rgba, pickupsImg.w, pickupsImg.h, {
+    hardExcess: 42,
+    softExcess: 15,
+    minGreen: 75,
+  });
+  const PICKUP_GRID_NAMES = [
+    ['xp_gem', 'pickup_heal_pill', 'pickup_magnet'],
+    ['pickup_bomb', 'pickup_stardust', 'pickup_evolve_charm'],
+  ];
+  const PICKUP_TARGET_MAX = {
+    xp_gem: 34,
+    pickup_heal_pill: 64,
+    pickup_magnet: 64,
+    pickup_bomb: 66,
+    pickup_stardust: 64,
+    pickup_evolve_charm: 64,
+  };
+  const pkCellW = Math.floor(pickupsImg.w / 3);
+  const pkCellH = Math.floor(pickupsImg.h / 2);
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 3; col++) {
+      const name = PICKUP_GRID_NAMES[row][col];
+      const cellRgba = cropRegion(
+        pickupsKeyed,
+        pickupsImg.w,
+        col * pkCellW,
+        row * pkCellH,
+        pkCellW,
+        pkCellH,
+      );
+      const trimmed = trimOpaqueBounds(cellRgba, pkCellW, pkCellH, 1);
+      const scaled = scaleToMaxDim(trimmed, PICKUP_TARGET_MAX[name]);
+      atlasItems.push({
+        name,
+        w: scaled.w,
+        h: scaled.h,
+        rgba: scaled.rgba,
+        anchorX: 0.5,
+        anchorY: 0.5,
+      });
+      console.log(`Extracted ${name} (v2): ${trimmed.w}x${trimmed.h} -> ${scaled.w}x${scaled.h}`);
+    }
+  }
+}
+
+{
+  const skillsImg = decodeImage(path.join(ART_DIR, 'chest_and_skills_sheet.jpg'));
+  const skillsKeyed = chromaKeyAndDespill(skillsImg.rgba, skillsImg.w, skillsImg.h, {
+    hardExcess: 42,
+    softExcess: 15,
+    minGreen: 75,
+  });
+  const SKILL_GRID_NAMES = [
+    ['proj_talisman', 'proj_blade', 'proj_foxfire'],
+    ['proj_water_orb', 'proj_boss_orb', 'prop_chest'],
+  ];
+  const SKILL_TARGET_MAX = {
+    proj_talisman: 46,
+    proj_blade: 58,
+    proj_foxfire: 54,
+    proj_water_orb: 40,
+    proj_boss_orb: 48,
+    prop_chest: 118,
+  };
+  const skCellW = Math.floor(skillsImg.w / 3);
+  const skCellH = Math.floor(skillsImg.h / 2);
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 3; col++) {
+      const name = SKILL_GRID_NAMES[row][col];
+      const cellRgba = cropRegion(
+        skillsKeyed,
+        skillsImg.w,
+        col * skCellW,
+        row * skCellH,
+        skCellW,
+        skCellH,
+      );
+      const trimmed = trimOpaqueBounds(cellRgba, skCellW, skCellH, 1);
+      const scaled = scaleToMaxDim(trimmed, SKILL_TARGET_MAX[name]);
+      atlasItems.push({
+        name,
+        w: scaled.w,
+        h: scaled.h,
+        rgba: scaled.rgba,
+        anchorX: 0.5,
+        anchorY: name === 'prop_chest' ? 0.86 : 0.5,
+      });
+      console.log(`Extracted ${name} (v2): ${trimmed.w}x${trimmed.h} -> ${scaled.w}x${scaled.h}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5b. Bake Shared Helper Masks / Glows / Shadows into the same Atlas
 // ---------------------------------------------------------------------------
 function makeSpriteCanvas(w, h, fn) {
   const rgba = new Uint8ClampedArray(w * h * 4);
@@ -865,78 +962,6 @@ function makeSpriteCanvas(w, h, fn) {
   fn({ rgba, setPx, fillCircle, fillRadial, w, h });
   return { w, h, rgba };
 }
-
-// Talisman projectile (32x18)
-const talismanSpr = makeSpriteCanvas(32, 18, ({ setPx }) => {
-  for (let y = 3; y <= 14; y++) {
-    for (let x = 3; x <= 28; x++) {
-      const border = y <= 4 || y >= 13 || x <= 4 || x >= 27;
-      if (border) setPx(x, y, 255, 211, 107, 255);
-      else if (y >= 8 && y <= 9 && x >= 8 && x <= 23) setPx(x, y, 255, 255, 255, 255);
-      else setPx(x, y, 255, 61, 110, 245);
-    }
-  }
-});
-atlasItems.push({ name: 'proj_talisman', ...talismanSpr, anchorX: 0.5, anchorY: 0.5 });
-
-// Wind crescent blade (38x38)
-const bladeSpr = makeSpriteCanvas(38, 38, ({ setPx }) => {
-  const cx = 19;
-  const cy = 19;
-  for (let y = 0; y < 38; y++) {
-    for (let x = 0; x < 38; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const d = Math.hypot(dx, dy);
-      const ang = Math.atan2(dy, dx);
-      if (d >= 10 && d <= 16 && ang >= -1.1 && ang <= 1.5) {
-        const core = Math.abs(d - 13) < 1.5;
-        setPx(x, y, core ? 255 : 61, core ? 255 : 245, 255, 245);
-      }
-    }
-  }
-});
-atlasItems.push({ name: 'proj_blade', ...bladeSpr, anchorX: 0.5, anchorY: 0.5 });
-
-// Water orb (24x24)
-const waterOrbSpr = makeSpriteCanvas(24, 24, ({ fillCircle, fillRadial }) => {
-  fillRadial(12, 12, 11, 61, 245, 255, 180);
-  fillCircle(12, 12, 6.5, 61, 245, 255, 255);
-  fillCircle(10, 10, 2.5, 255, 255, 255, 255);
-});
-atlasItems.push({ name: 'proj_water_orb', ...waterOrbSpr, anchorX: 0.5, anchorY: 0.5 });
-
-// Boss crimson-gold orb (28x28)
-const bossOrbSpr = makeSpriteCanvas(28, 28, ({ fillCircle, fillRadial }) => {
-  fillRadial(14, 14, 13, 255, 61, 110, 190);
-  fillCircle(14, 14, 9, 255, 211, 107, 255);
-  fillCircle(14, 14, 6.5, 255, 61, 110, 255);
-  fillCircle(12, 12, 2.5, 255, 248, 200, 255);
-});
-atlasItems.push({ name: 'proj_boss_orb', ...bossOrbSpr, anchorX: 0.5, anchorY: 0.5 });
-
-// Foxfire orb (32x32)
-const foxSpr = makeSpriteCanvas(32, 32, ({ fillCircle, fillRadial }) => {
-  fillRadial(16, 16, 15, 61, 245, 255, 160);
-  fillRadial(16, 16, 11, 255, 211, 107, 235);
-  fillCircle(16, 16, 4.5, 255, 250, 220, 255);
-});
-atlasItems.push({ name: 'proj_foxfire', ...foxSpr, anchorX: 0.5, anchorY: 0.5 });
-
-// XP gem (22x22)
-const gemSpr = makeSpriteCanvas(22, 22, ({ setPx, fillRadial }) => {
-  fillRadial(11, 11, 10, 61, 245, 255, 120);
-  for (let y = 3; y <= 19; y++) {
-    for (let x = 3; x <= 19; x++) {
-      const m = Math.abs(x - 11) + Math.abs(y - 11);
-      if (m <= 7) {
-        if (m >= 6) setPx(x, y, 255, 255, 255, 255);
-        else setPx(x, y, 61, 245, 255, 255);
-      }
-    }
-  }
-});
-atlasItems.push({ name: 'xp_gem', ...gemSpr, anchorX: 0.5, anchorY: 0.5 });
 
 // Death burst ring (40x40)
 const burstSpr = makeSpriteCanvas(40, 40, ({ setPx, fillCircle }) => {
@@ -1004,164 +1029,6 @@ const auraRingSpr = makeSpriteCanvas(96, 96, ({ setPx }) => {
   }
 });
 atlasItems.push({ name: 'aura_ring', ...auraRingSpr, anchorX: 0.5, anchorY: 0.5 });
-
-// Hand-drawn cel-shaded Pickups with dark ink outline + specular highlights
-// 1. Crimson Elixir Pill (红丹: 52x52)
-{
-  const raw = makeSpriteCanvas(52, 52, ({ setPx, fillCircle }) => {
-    const cx = 26;
-    const cy = 26;
-    for (let y = 0; y < 52; y++) {
-      for (let x = 0; x < 52; x++) {
-        const dx = x - cx;
-        const dy = y - cy;
-        const d = Math.hypot(dx, dy);
-        if (d <= 17.5) {
-          // Cel-shaded crimson sphere: deep bottom-right shadow, bright vermilion mid, soft rim
-          const light = (-dx * 0.65 - dy * 0.75) / 18;
-          if (d >= 14.5) {
-            setPx(x, y, 215, 160, 72, 255); // painted gold rim accent
-          } else if (light < -0.25) {
-            setPx(x, y, 138, 16, 48, 255); // deep crimson shadow
-          } else if (light > 0.38) {
-            setPx(x, y, 255, 86, 118, 255); // bright highlight face
-          } else {
-            setPx(x, y, 218, 30, 72, 255); // core crimson
-          }
-        }
-      }
-    }
-    // Glossy specular crescent & sparkle dot
-    fillCircle(20, 19, 4.2, 255, 232, 238, 255);
-    fillCircle(17, 24, 1.8, 255, 245, 248, 240);
-  });
-  const outlined = addDarkOutline(raw, 2);
-  atlasItems.push({ name: 'pickup_heal_pill', ...outlined, anchorX: 0.5, anchorY: 0.5 });
-}
-
-// 2. Hand-painted Shrine Magnet (磁铁: 54x54)
-{
-  const raw = makeSpriteCanvas(54, 54, ({ setPx }) => {
-    const cx = 27;
-    const cy = 28;
-    for (let y = 0; y < 54; y++) {
-      for (let x = 0; x < 54; x++) {
-        const dx = x - cx;
-        const dy = y - cy;
-        const d = Math.hypot(dx, dy);
-        const inArch = dy <= 0 && d >= 8 && d <= 17;
-        const inLegs = dy > 0 && dy <= 11 && Math.abs(Math.abs(dx) - 12.5) <= 4.5;
-        if (inArch || inLegs) {
-          if (dy >= 5) {
-            // Gold-tipped poles
-            setPx(x, y, dx < 0 ? 235 : 238, dx < 0 ? 64 : 206, dx < 0 ? 92 : 112, 255);
-          } else {
-            // Indigo-cyan cel-shaded body
-            const shade = -dx * 0.4 - dy * 0.6 > 2;
-            setPx(x, y, shade ? 94 : 44, shade ? 228 : 168, shade ? 255 : 228, 255);
-          }
-        }
-      }
-    }
-  });
-  const outlined = addDarkOutline(raw, 2);
-  atlasItems.push({ name: 'pickup_magnet', ...outlined, anchorX: 0.5, anchorY: 0.5 });
-}
-
-// 3. Hand-painted Talisman Bomb (符咒炸弹: 56x56)
-{
-  const raw = makeSpriteCanvas(56, 56, ({ setPx, fillCircle }) => {
-    const cx = 28;
-    const cy = 31;
-    // Fuse + glowing spark tip
-    for (let t = 0; t <= 10; t++) {
-      const fx = 28 + Math.sin(t * 0.35) * 3;
-      const fy = 15 - t * 0.7;
-      fillCircle(fx, fy, 2.2, 110, 74, 48, 255);
-    }
-    fillCircle(31, 8, 4.2, 255, 224, 96, 255);
-    fillCircle(31, 8, 2.0, 255, 255, 240, 255);
-    // Bomb sphere with cel shading
-    for (let y = 0; y < 56; y++) {
-      for (let x = 0; x < 56; x++) {
-        const dx = x - cx;
-        const dy = y - cy;
-        const d = Math.hypot(dx, dy);
-        if (d <= 15.5) {
-          const light = (-dx * 0.6 - dy * 0.7) / 16;
-          if (light < -0.2) setPx(x, y, 78, 24, 34, 255);
-          else if (light > 0.35) setPx(x, y, 198, 52, 58, 255);
-          else setPx(x, y, 146, 34, 44, 255);
-        }
-      }
-    }
-    // Wrapped paper talisman band across center
-    for (let y = 26; y <= 37; y++) {
-      for (let x = 22; x <= 34; x++) {
-        const edge = x === 22 || x === 34 || y === 26 || y === 37;
-        setPx(x, y, edge ? 215 : 254, edge ? 158 : 236, edge ? 68 : 178, 255);
-      }
-    }
-    fillCircle(22, 23, 2.6, 255, 215, 215, 220);
-  });
-  const outlined = addDarkOutline(raw, 2);
-  atlasItems.push({ name: 'pickup_bomb', ...outlined, anchorX: 0.5, anchorY: 0.5 });
-}
-
-// 4. Hand-painted Golden Koban Coin (金币星尘: 52x52)
-{
-  const raw = makeSpriteCanvas(52, 52, ({ setPx, fillCircle }) => {
-    const cx = 26;
-    const cy = 26;
-    for (let y = 0; y < 52; y++) {
-      for (let x = 0; x < 52; x++) {
-        const dx = (x - cx) / 14;
-        const dy = (y - cy) / 18;
-        const d = Math.hypot(dx, dy);
-        if (d <= 1.0) {
-          if (d >= 0.82) setPx(x, y, 202, 138, 34, 255);
-          else if (-dx - dy > 0.35) setPx(x, y, 255, 246, 178, 255);
-          else setPx(x, y, 248, 196, 64, 255);
-        }
-      }
-    }
-    // Center star emblem
-    for (let y = 19; y <= 33; y++) {
-      for (let x = 19; x <= 33; x++) {
-        const m = Math.abs(x - cx) + Math.abs(y - cy);
-        if (m <= 5) setPx(x, y, 255, 252, 228, 255);
-      }
-    }
-    fillCircle(21, 18, 2.2, 255, 255, 255, 240);
-  });
-  const outlined = addDarkOutline(raw, 2);
-  atlasItems.push({ name: 'pickup_stardust', ...outlined, anchorX: 0.5, anchorY: 0.5 });
-}
-
-// 5. Hand-painted Paper Evolve Seal (进化御守灵符: 48x58)
-{
-  const raw = makeSpriteCanvas(48, 58, ({ setPx }) => {
-    for (let y = 8; y <= 50; y++) {
-      for (let x = 12; x <= 36; x++) {
-        // Tapered ofuda paper corners
-        if ((y < 12 && (x < 14 || x > 34)) || (y > 46 && (x < 14 || x > 34))) continue;
-        const border = x <= 14 || x >= 34 || y <= 10 || y >= 48;
-        if (border) {
-          setPx(x, y, 246, 206, 98, 255); // gold border
-        } else if (y >= 16 && y <= 19) {
-          setPx(x, y, 232, 58, 92, 255); // red mizuhiki tie
-        } else if (x >= 21 && x <= 27 && y >= 23 && y <= 41) {
-          setPx(x, y, 254, 243, 199, 255); // vertical kanji stroke
-        } else {
-          const shade = x + y < 52;
-          setPx(x, y, shade ? 148 : 112, shade ? 54 : 34, shade ? 216 : 178, 255);
-        }
-      }
-    }
-  });
-  const outlined = addDarkOutline(raw, 2);
-  atlasItems.push({ name: 'pickup_evolve_charm', ...outlined, anchorX: 0.5, anchorY: 0.5 });
-}
 
 // ---------------------------------------------------------------------------
 // 6. Export 7 pixelfx animations into the same unified atlas

@@ -235,7 +235,9 @@ async function boot(): Promise<void> {
     },
     onReturnTitle: () => {
       audio.stopBgm();
+      audio.setSuspended(true);
       world.phase = 'paused';
+      renderer.resetEffects();
       hud.setScreen('title');
     },
   });
@@ -501,6 +503,12 @@ async function boot(): Promise<void> {
 
   pixi.app.ticker.add((ticker) => {
     const frameDt = Math.min(ticker.deltaMS / 1000, 0.25);
+    const shouldSuspendBgm =
+      (typeof document !== 'undefined' && document.hidden) ||
+      hud.getScreen() !== 'game' ||
+      world.phase !== 'playing';
+    audio.setSuspended(shouldSuspendBgm);
+
     if (hud.getScreen() === 'game') {
       stepSimTick(frameDt);
       renderer.render(world, loop.alpha, frameDt, save.shakeScale);
@@ -523,7 +531,14 @@ async function boot(): Promise<void> {
     UPDATE_PRIORITY.UTILITY,
   );
 
+  const handleVisibilityChange = (): void => {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    audio.setSuspended(hidden || hud.getScreen() !== 'game' || world.phase !== 'playing');
+  };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
   window.addEventListener('beforeunload', () => {
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     hud.destroy();
     renderer.destroy();
     gameAssets.destroy();

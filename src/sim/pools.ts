@@ -150,6 +150,9 @@ export class ProjectilePool {
 
   reset(): void {
     this.active.fill(0);
+    this.trailHead.fill(0);
+    this.trailCount.fill(0);
+    this.evoTag.fill(0);
     this.activeCount = 0;
     this.freeTop = MAX_PROJECTILES;
     for (let i = 0; i < MAX_PROJECTILES; i++) {
@@ -162,6 +165,9 @@ export class ProjectilePool {
     if (this.freeTop <= 0) return -1;
     const id = this.freeStack[--this.freeTop]!;
     this.active[id] = 1;
+    this.trailHead[id] = 0;
+    this.trailCount[id] = 0;
+    this.evoTag[id] = 0;
     const pos = this.activeCount++;
     this.activeIds[pos] = id;
     this.slotToActivePos[id] = pos;
@@ -171,6 +177,8 @@ export class ProjectilePool {
   free(id: number): void {
     if (this.active[id] === 0) return;
     this.active[id] = 0;
+    this.trailHead[id] = 0;
+    this.trailCount[id] = 0;
     const pos = this.slotToActivePos[id]!;
     const lastPos = --this.activeCount;
     if (pos !== lastPos) {

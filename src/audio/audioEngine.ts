@@ -48,6 +48,7 @@ export class AudioEngine {
   private bgmStep = 0;
   private bgmPlaying = false;
   private bossDrumsEnabled = false;
+  private suspended = false;
 
   constructor(initialMuted = false) {
     this.muted = initialMuted;
@@ -482,11 +483,28 @@ export class AudioEngine {
     this.bossDrumsEnabled = active;
   }
 
+  setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (!this.ctx) return;
+    if (suspended) {
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else if (!this.muted && this.bgmPlaying && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+  }
+
+  isSuspended(): boolean {
+    return this.suspended;
+  }
+
   private startBgmLoop(): void {
     if (typeof window === 'undefined' || this.bgmTimer !== null) return;
     if (typeof navigator !== 'undefined' && navigator.webdriver) return;
     this.bgmTimer = window.setInterval(() => {
-      if (!this.bgmPlaying || this.muted || !this.ctx || this.ctx.state !== 'running') return;
+      if (this.suspended || !this.bgmPlaying || this.muted || !this.ctx || this.ctx.state !== 'running') return;
       const step = this.bgmStep++ % BGM_LOOP_STEPS;
       const bass = BGM_BASS_64[step] ?? 0;
       const mel = BGM_MELODY_64[step] ?? 0;

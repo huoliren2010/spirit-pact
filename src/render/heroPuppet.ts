@@ -470,6 +470,32 @@ export class HeroPuppet {
     }
   }
 
+  resetVisualState(x = 0, y = 0, facing: 1 | -1 = 1): void {
+    for (const g of this.ghosts) {
+      g.container.destroy({ children: true });
+    }
+    this.ghosts.length = 0;
+    this.springInitialized = false;
+    this.squashX = 1;
+    this.squashY = 1;
+    this.squashVelX = 0;
+    this.squashVelY = 0;
+    this.lastSquashId = 0;
+    this.invulnPulseTime = 0;
+    this.headFacingScaleX = facing;
+    this.bodyFacingScaleX = facing;
+    this.delayedTargetFacing = facing;
+    this.lastHeadTargetFacing = facing;
+    this.facingDelayTimer = 0;
+    this.invulnAura.clear();
+    this.bodyRig.tint = 0xffffff;
+    this.bodyRig.alpha = 1;
+    this.bodyRig.position.set(0, 0);
+    this.bodyRig.rotation = 0;
+    this.bodyRig.scale.set(facing, 1);
+    this.root.position.set(x, y);
+  }
+
   destroy(): void {
     for (const g of this.ghosts) {
       g.container.destroy({ children: true });
