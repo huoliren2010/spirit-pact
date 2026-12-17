@@ -73,6 +73,15 @@ export interface Translations {
   difficultyShuraHint: string;
   difficultyNormalHint: string;
   timelineNodes: [string, string, string, string];
+  chestBossTitle: string;
+  chestBossSub: string;
+  chestEliteTitle: string;
+  chestEliteSub: string;
+  evoSwitchLabel: string;
+  breachAlertToast: string;
+  breachDodgeToast: string;
+  ultReadyToastPrefix: string;
+  shrineShopJump: string;
 }
 
 export const I18N: Record<Language, Translations> = {
@@ -149,6 +158,15 @@ export const I18N: Record<Language, Translations> = {
     difficultyNormalHint: '标准十阶段夜行难度',
     difficultyShuraHint: '敌血伤+35% · 弹幕加密 · 星尘+50%',
     timelineNodes: ['鬼火王', '赤鬼', '百鬼潮', '通关'],
+    chestBossTitle: '赤鬼神赐宝箱',
+    chestBossSub: '讨伐百鬼大将赤鬼，获赐神明秘宝！',
+    chestEliteTitle: '百鬼精英秘匣',
+    chestEliteSub: '斩破精英妖魔结界，开启幽冥秘匣！',
+    evoSwitchLabel: '切换可进化武器',
+    breachAlertToast: '百鬼合围！朝青金缺口冲刺突围！',
+    breachDodgeToast: '成功突围！奥义 +25% · 移速暴涨！',
+    ultReadyToastPrefix: '奥义就绪！按 Q 释放：',
+    shrineShopJump: '前往神社供奉',
   },
   en: {
     gameTitle: 'Spirit Pact: Night Parade',
@@ -223,5 +241,14 @@ export const I18N: Record<Language, Translations> = {
     difficultyNormalHint: 'Standard 10-stage escalation',
     difficultyShuraHint: 'Enemy HP/DMG +35% · Denser Barrages · +50% Stardust',
     timelineNodes: ['Wisp King', 'Aka-Oni', 'Surge', 'Clear'],
+    chestBossTitle: 'Oni Warlord Treasure',
+    chestBossSub: 'Divine spoils from vanquishing Aka-Oni!',
+    chestEliteTitle: 'Elite Yokai Coffer',
+    chestEliteSub: 'Claim relics sealed within the elite barrier!',
+    evoSwitchLabel: 'Switch Evolvable Weapon',
+    breachAlertToast: 'Yokai Encirclement! Dash through the cyan-gold gap!',
+    breachDodgeToast: 'Breach Cleared! +25% Ult · Speed Surge!',
+    ultReadyToastPrefix: 'ULT READY! Press Q: ',
+    shrineShopJump: 'Visit Shrine Shop',
   },
 };

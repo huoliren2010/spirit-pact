@@ -38,10 +38,10 @@ const ENEMY_TEX_SPECS = [
   { normal: 'enemy_umbrella', flash: 'enemy_umbrella_flash', scale: 0.824, shadow: 1.15 },
   { normal: 'enemy_kappa', flash: 'enemy_kappa_flash', scale: 0.772, shadow: 1.28 },
   { normal: 'enemy_wisp', flash: 'enemy_wisp_flash', scale: 0.618, shadow: 0.92 },
-  { normal: 'enemy_skeleton', flash: 'enemy_lantern_flash', scale: 0.772, shadow: 1.15 },
-  { normal: 'enemy_noh_mask', flash: 'enemy_umbrella_flash', scale: 0.824, shadow: 1.15 },
-  { normal: 'enemy_tengu', flash: 'enemy_wisp_flash', scale: 0.618, shadow: 0.92 },
-  { normal: 'enemy_faceless', flash: 'enemy_kappa_flash', scale: 0.772, shadow: 1.28 },
+  { normal: 'enemy_skeleton', flash: 'enemy_skeleton_flash', scale: 0.75, shadow: 1.18 },
+  { normal: 'enemy_noh_mask', flash: 'enemy_noh_mask_flash', scale: 0.76, shadow: 1.12 },
+  { normal: 'enemy_tengu', flash: 'enemy_tengu_flash', scale: 0.68, shadow: 1.1 },
+  { normal: 'enemy_faceless', flash: 'enemy_faceless_flash', scale: 0.75, shadow: 1.22 },
 ] as const;
 const BOSS_SCALE = 0.96;
 
@@ -116,6 +116,7 @@ export class CombatRenderer {
   private readonly pickupGlows: Sprite[] = [];
   private readonly pickupPulseGfx = new Graphics();
   private readonly afterimageSprites: Sprite[] = [];
+  private readonly nohPhantomSprites: Sprite[] = [];
   private readonly textures: Record<string, Texture>;
 
   private static fontInstalled = false;
@@ -333,8 +334,15 @@ export class CombatRenderer {
     }
 
     this.vfxLayer.addChild(this.pickupPulseGfx);
+    for (let i = 0; i < 12; i++) {
+      const ph = new Sprite(this.enemyPairs[5]!.normal);
+      ph.anchor.set(0.5, 0.85);
+      ph.visible = false;
+      this.vfxLayer.addChild(ph);
+      this.nohPhantomSprites.push(ph);
+    }
     for (let i = 0; i < 8; i++) {
-      const sp = new Sprite(req('hero_miko_idle_0'));
+      const sp = new Sprite(this.talismanTex);
       sp.visible = false;
       this.vfxLayer.addChild(sp);
       this.afterimageSprites.push(sp);
@@ -437,6 +445,7 @@ export class CombatRenderer {
     const shadowList = this.shadowLayer.particleChildren;
     let visCount = 0;
     let eliteRingIdx = 0;
+    let nohPhantomIdx = 0;
     let threatRingsDrawn = 0;
     const allowThreatRings = count < 350;
 
@@ -562,19 +571,53 @@ export class CombatRenderer {
       if (kindIdx === 5 && e.aiState[id] === 2) {
         const tx = e.targetX[id]!;
         const ty = e.targetY[id]!;
+        const pulse = 0.72 + Math.sin(world.elapsedSec * 24 + id) * 0.28;
+        const shrinkR = 28 - ((world.elapsedSec * 42) % 14);
         this.slamTelegraphGfx
-          .circle(tx, ty, 26)
-          .fill({ color: 0xfb7185, alpha: 0.2 })
-          .stroke({ width: 2.4, color: 0xfb7185, alpha: 0.92 });
+          .circle(tx, ty, 28)
+          .fill({ color: 0xfb7185, alpha: 0.22 })
+          .stroke({ width: 2.6, color: 0xfb7185, alpha: 0.95 })
+          .circle(tx, ty, Math.max(8, shrinkR))
+          .stroke({ width: 2.0, color: 0xffd36b, alpha: 0.85 * pulse });
+        if (nohPhantomIdx < this.nohPhantomSprites.length) {
+          const ph = this.nohPhantomSprites[nohPhantomIdx++]!;
+          ph.visible = true;
+          ph.position.set(tx, ty);
+          ph.scale.set((tx <= hx ? 1 : -1) * baseScale, baseScale);
+          ph.tint = 0xe9d5ff;
+          ph.alpha = 0.44 * pulse;
+        }
       }
 
       if (kindIdx === 6 && e.aiState[id] === 1) {
+        const tx = e.targetX[id]!;
+        const ty = e.targetY[id]!;
+        const sx0 = rx;
+        const sy0 = ry - 10;
+        const dxL = tx - sx0;
+        const dyL = ty - sy0;
+        const len = Math.hypot(dxL, dyL) || 1;
+        const ux = dxL / len;
+        const uy = dyL / len;
+        const px = -uy;
+        const py = ux;
         this.slamTelegraphGfx
-          .moveTo(rx, ry - 10)
-          .lineTo(e.targetX[id]!, e.targetY[id]!)
-          .stroke({ width: 5, color: 0xff3d6e, alpha: 0.88 })
-          .circle(e.targetX[id]!, e.targetY[id]!, 16)
-          .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.9 });
+          .moveTo(sx0, sy0)
+          .lineTo(tx, ty)
+          .stroke({ width: 5, color: 0xff3d6e, alpha: 0.9 })
+          .circle(tx, ty, 16)
+          .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.92 });
+        // 3 crisp directional dive chevrons (>>>) along telegraph line
+        for (let c = 1; c <= 3; c++) {
+          const frac = c * 0.25;
+          const cx = sx0 + dxL * frac;
+          const cy = sy0 + dyL * frac;
+          this.slamTelegraphGfx
+            .moveTo(cx - ux * 8 + px * 8, cy - uy * 8 + py * 8)
+            .lineTo(cx + ux * 5, cy + uy * 5)
+            .lineTo(cx - ux * 8 - px * 8, cy - uy * 8 - py * 8)
+            .stroke({ width: 2.8, color: 0xffd36b, alpha: 0.95 });
+        }
       }
 
       if (kindIdx === 4 && e.aiState[id] === 1) {
@@ -590,6 +633,11 @@ export class CombatRenderer {
       const er = this.eliteRingSprites[i]!;
       if (!er.visible) break;
       er.visible = false;
+    }
+    for (let i = nohPhantomIdx; i < this.nohPhantomSprites.length; i++) {
+      const ph = this.nohPhantomSprites[i]!;
+      if (!ph.visible) break;
+      ph.visible = false;
     }
 
     list.length = visCount;
@@ -819,6 +867,13 @@ export class CombatRenderer {
     this.additiveVfxGfx.clear();
 
     const maxAdditiveProj = world.enemies.activeCount >= 350 ? 10 : 48;
+    const denseWave = world.enemies.activeCount >= 100;
+    const heroCenterX = lerp(world.hero.prevX, world.hero.x, alpha);
+    const heroCenterY = lerp(world.hero.prevY, world.hero.y, alpha) - 42;
+    const nearHeroDim = (wx: number, wy: number): number =>
+      denseWave && (wx - heroCenterX) * (wx - heroCenterX) + (wy - heroCenterY) * (wy - heroCenterY) < 9025
+        ? 0.55
+        : 1.0;
     let additiveProjDrawn = 0;
 
     // 1. Additive multi-node trails for Talisman & Boomerang Blade & Tempest Dash Slash
@@ -831,6 +886,7 @@ export class CombatRenderer {
       const ry = lerp(pPool.prevY[id]!, pPool.y[id]!, alpha);
       if (rx < minX || rx > maxX || ry < minY || ry > maxY) continue;
       additiveProjDrawn++;
+      const dim = nearHeroDim(rx, ry);
 
       const lv = clamp(pPool.level[id]!, 1, 5);
       const evoTag = pPool.evoTag[id]!;
@@ -854,7 +910,7 @@ export class CombatRenderer {
         // Outer additive glow halo around talisman head (capped alpha to prevent white-out)
         this.additiveVfxGfx
           .circle(rx, ry, evoTag === 2 ? 16 : 9 + lv * 1.2)
-          .fill({ color: trailColor, alpha: evoTag > 0 ? 0.18 : 0.13 });
+          .fill({ color: trailColor, alpha: (evoTag > 0 ? 0.18 : 0.13) * dim });
 
         if (tCount >= 2) {
           let prevTx = rx;
@@ -868,12 +924,12 @@ export class CombatRenderer {
             this.additiveVfxGfx
               .moveTo(prevTx, prevTy)
               .lineTo(nx, ny)
-              .stroke({ width: Math.max(1.2, baseW * frac), color: trailColor, alpha: 0.68 * frac });
+              .stroke({ width: Math.max(1.2, baseW * frac), color: trailColor, alpha: 0.68 * frac * dim });
             if (evoTag === 2) {
               this.additiveVfxGfx
                 .moveTo(prevTx, prevTy)
                 .lineTo(nx, ny)
-                .stroke({ width: Math.max(0.8, 3.0 * frac), color: 0xffffff, alpha: 0.9 * frac });
+                .stroke({ width: Math.max(0.8, 3.0 * frac), color: 0xffffff, alpha: 0.9 * frac * dim });
             }
             prevTx = nx;
             prevTy = ny;
@@ -888,22 +944,22 @@ export class CombatRenderer {
           const a2 = spin + Math.PI - 0.9;
           this.additiveVfxGfx
             .circle(rx, ry, 28)
-            .fill({ color: 0xff4d6d, alpha: 0.22 })
+            .fill({ color: 0xff4d6d, alpha: 0.22 * dim })
             .moveTo(rx + Math.cos(a1) * 30, ry + Math.sin(a1) * 30)
             .arc(rx, ry, 30, a1, spin + 1.1)
-            .stroke({ width: 5.5, color: 0xffd36b, alpha: 0.86 })
+            .stroke({ width: 5.5, color: 0xffd36b, alpha: 0.86 * dim })
             .moveTo(rx + Math.cos(a2) * 24, ry + Math.sin(a2) * 24)
             .arc(rx, ry, 24, a2, spin + Math.PI + 0.9)
-            .stroke({ width: 3.5, color: 0xff4d6d, alpha: 0.78 });
+            .stroke({ width: 3.5, color: 0xff4d6d, alpha: 0.78 * dim });
         } else {
           const br = 18 + lv * 2;
           const aStart = spin - 1.25;
           this.additiveVfxGfx
             .circle(rx, ry, br)
-            .stroke({ width: 1.8, color: bladeColor, alpha: 0.35 })
+            .stroke({ width: 1.8, color: bladeColor, alpha: 0.35 * dim })
             .moveTo(rx + Math.cos(aStart) * br, ry + Math.sin(aStart) * br)
             .arc(rx, ry, br, aStart, spin + 0.45)
-            .stroke({ width: 4.5 + lv * 0.6, color: bladeColor, alpha: 0.72 });
+            .stroke({ width: 4.5 + lv * 0.6, color: bladeColor, alpha: 0.72 * dim });
           if (tCount >= 2) {
             let prevTx = rx;
             let prevTy = ry;
@@ -916,7 +972,7 @@ export class CombatRenderer {
               this.additiveVfxGfx
                 .moveTo(prevTx, prevTy)
                 .lineTo(nx, ny)
-                .stroke({ width: (4.2 + lv * 0.5) * frac, color: 0xe0f2fe, alpha: 0.48 * frac });
+                .stroke({ width: (4.2 + lv * 0.5) * frac, color: 0xe0f2fe, alpha: 0.48 * frac * dim });
               prevTx = nx;
               prevTy = ny;
             }
@@ -934,11 +990,12 @@ export class CombatRenderer {
         'evo_blade_ring',
       );
       const r = bStats.speedOrRadius;
+      const ringDim = r <= 95 && denseWave ? 0.55 : 1.0;
       this.additiveVfxGfx
         .circle(hx, hy, r)
-        .stroke({ width: 2.5, color: 0x3df5ff, alpha: 0.36 })
+        .stroke({ width: 2.5, color: 0x3df5ff, alpha: 0.36 * ringDim })
         .circle(hx, hy, r * 0.86)
-        .stroke({ width: 1.6, color: 0xbae6fd, alpha: 0.25 });
+        .stroke({ width: 1.6, color: 0xbae6fd, alpha: 0.25 * ringDim });
       const count = Math.min(bStats.count, this.bladeRingPool.length);
       for (let k = 0; k < count; k++) {
         const ang = world.bladeRingAngle + (k / count) * Math.PI * 2;
@@ -947,10 +1004,10 @@ export class CombatRenderer {
         this.additiveVfxGfx
           .moveTo(hx + Math.cos(aOuter) * r, hy + Math.sin(aOuter) * r)
           .arc(hx, hy, r, aOuter, ang + 0.12)
-          .stroke({ width: 10, color: 0x22d3ee, alpha: 0.55 })
+          .stroke({ width: 10, color: 0x22d3ee, alpha: 0.55 * ringDim })
           .moveTo(hx + Math.cos(aInner) * (r + 2), hy + Math.sin(aInner) * (r + 2))
           .arc(hx, hy, r + 2, aInner, ang + 0.12)
-          .stroke({ width: 3.5, color: 0xe0f2fe, alpha: 0.88 });
+          .stroke({ width: 3.5, color: 0xe0f2fe, alpha: 0.88 * ringDim });
       }
     }
 
@@ -960,6 +1017,7 @@ export class CombatRenderer {
       const stats = computeWeaponStats('w_kitsune_ring', foxLv, world.passives, evoFox);
       const count = Math.min(stats.count, this.foxfirePool.length);
       const r = stats.speedOrRadius * 1.15;
+      const foxDim = r <= 95 && denseWave ? 0.55 : 1.0;
       const glowColor =
         evoFox === 'evo_kitsune_nine'
           ? 0xffb74d
@@ -969,9 +1027,9 @@ export class CombatRenderer {
       if (evoFox === 'evo_kitsune_nine') {
         this.additiveVfxGfx
           .circle(hx, hy, r)
-          .stroke({ width: 3.2, color: 0xffd36b, alpha: 0.48 })
+          .stroke({ width: 3.2, color: 0xffd36b, alpha: 0.48 * foxDim })
           .circle(hx, hy, r * 0.94)
-          .stroke({ width: 1.5, color: 0xffe875, alpha: 0.4 });
+          .stroke({ width: 1.5, color: 0xffe875, alpha: 0.4 * foxDim });
       }
       for (let k = 0; k < count; k++) {
         const ang = world.foxfireAngle + (k / count) * Math.PI * 2;
@@ -980,9 +1038,9 @@ export class CombatRenderer {
         const orbR = evoFox === 'evo_kitsune_nine' ? 18 : 12;
         this.additiveVfxGfx
           .circle(fx, fy, orbR)
-          .fill({ color: glowColor, alpha: 0.22 })
+          .fill({ color: glowColor, alpha: 0.22 * foxDim })
           .circle(fx, fy, orbR * 0.5)
-          .fill({ color: 0xffd36b, alpha: 0.24 });
+          .fill({ color: 0xffd36b, alpha: 0.24 * foxDim });
         // 3 trailing ember sparks along orbit arc
         for (let s = 1; s <= 3; s++) {
           const sa = ang - s * 0.16;
@@ -990,7 +1048,7 @@ export class CombatRenderer {
           const sy = hy + Math.sin(sa) * r;
           this.additiveVfxGfx
             .circle(sx, sy, (4 - s) * 1.4)
-            .fill({ color: glowColor, alpha: (4 - s) * 0.13 });
+            .fill({ color: glowColor, alpha: (4 - s) * 0.13 * foxDim });
         }
       }
     }
@@ -1242,6 +1300,80 @@ export class CombatRenderer {
         .circle(hx, hy + 18, vr * 0.65)
         .stroke({ width: 2.5, color: 0xc084fc, alpha: (1 - vt) * 0.65 });
     }
+
+    // Hero-Exclusive Synergy Purge / Recall / Detonation Rings
+    for (const pr of world.purgeRings) {
+      const pt = 1 - clamp(pr.life / pr.maxLife, 0, 1);
+      const pa = 1 - pt;
+      const rCur = pr.radius * (0.42 + pt * 0.62);
+      this.synergyFxGfx
+        .circle(pr.x, pr.y, rCur)
+        .fill({ color: pr.color, alpha: 0.14 * pa })
+        .stroke({ width: 4, color: pr.color, alpha: 0.9 * pa });
+      this.additiveVfxGfx
+        .circle(pr.x, pr.y, rCur * 0.86)
+        .stroke({ width: 2.5, color: 0xffffff, alpha: 0.82 * pa });
+    }
+
+    // P0-4 Finale Encirclement Rings & Glowing Cyan-Gold Breach Gate + Outward Chevrons
+    for (const ring of world.encirclementRings) {
+      const fade = clamp(ring.life / 1.5, 0, 1) * (ring.rewardClaimed ? 0.35 : 1);
+      const pulse = 0.8 + Math.sin(world.elapsedSec * 10) * 0.2;
+      const gStart = ring.gapAngle - ring.gapHalfRad;
+      const gEnd = ring.gapAngle + ring.gapHalfRad;
+      const cStart = gEnd;
+      const cEnd = gStart + Math.PI * 2;
+      // Subtle crimson danger arc on enclosed side
+      this.slamTelegraphGfx
+        .moveTo(ring.x + Math.cos(cStart) * ring.radius, ring.y + Math.sin(cStart) * ring.radius)
+        .arc(ring.x, ring.y, ring.radius, cStart, cEnd)
+        .stroke({ width: 3.5, color: 0xff3d6e, alpha: 0.48 * fade });
+      // Bright cyan-gold Breach Gate arc
+      this.synergyFxGfx
+        .moveTo(ring.x + Math.cos(gStart) * ring.radius, ring.y + Math.sin(gStart) * ring.radius)
+        .arc(ring.x, ring.y, ring.radius, gStart, gEnd)
+        .stroke({ width: 9, color: 0x3df5ff, alpha: 0.88 * fade * pulse })
+        .moveTo(ring.x + Math.cos(gStart) * (ring.radius - 8), ring.y + Math.sin(gStart) * (ring.radius - 8))
+        .arc(ring.x, ring.y, ring.radius - 8, gStart, gEnd)
+        .stroke({ width: 3, color: 0xffd36b, alpha: 0.92 * fade });
+      // Outward chevron arrows pointing through Breach Gate
+      const ux = Math.cos(ring.gapAngle);
+      const uy = Math.sin(ring.gapAngle);
+      const px = -uy;
+      const py = ux;
+      for (let c = 0; c < 3; c++) {
+        const cr = ring.radius - 36 + c * 28 + ((world.elapsedSec * 65) % 24);
+        const cx = ring.x + ux * cr;
+        const cy = ring.y + uy * cr;
+        this.additiveVfxGfx
+          .moveTo(cx - ux * 14 + px * 16, cy - uy * 14 + py * 16)
+          .lineTo(cx + ux * 10, cy + uy * 10)
+          .lineTo(cx - ux * 14 - px * 16, cy - uy * 14 - py * 16)
+          .stroke({ width: 4, color: c === 1 ? 0xffd36b : 0x3df5ff, alpha: 0.95 * fade });
+      }
+    }
+
+    // Killer Spotlight Reticle on Game Over defeat
+    if (world.phase === 'gameover' && !world.victory && world.deathRecap) {
+      const kx = world.deathRecap.killerX;
+      const ky = world.deathRecap.killerY - 12;
+      const pulse = 1 + Math.sin(world.elapsedSec * 8) * 0.1;
+      const kr = 38 * pulse;
+      this.synergyFxGfx
+        .circle(kx, ky, kr)
+        .stroke({ width: 4, color: 0xff2e55, alpha: 0.92 })
+        .circle(kx, ky, kr * 0.72)
+        .stroke({ width: 2.5, color: 0xffd36b, alpha: 0.95 })
+        .moveTo(kx - kr - 10, ky)
+        .lineTo(kx - kr + 8, ky)
+        .moveTo(kx + kr - 8, ky)
+        .lineTo(kx + kr + 10, ky)
+        .moveTo(kx, ky - kr - 10)
+        .lineTo(kx, ky - kr + 8)
+        .moveTo(kx, ky + kr - 8)
+        .lineTo(kx, ky + kr + 10)
+        .stroke({ width: 3, color: 0xffd36b, alpha: 0.95 });
+    }
     // Afterimage Volley clones (pooled sprites of active hero's idle_0 tinted cyan)
     const cloneTex = this.textures[`${world.heroDef.spritePrefix}_idle_0`];
     let cloneIdx = 0;
@@ -1253,7 +1385,7 @@ export class CombatRenderer {
       sp.texture = cloneTex;
       sp.anchor.set(cloneTex.defaultAnchor?.x ?? 0.5, cloneTex.defaultAnchor?.y ?? 0.96);
       sp.position.set(cl.x, cl.y);
-      sp.scale.set(cl.facing * 0.54, 0.54);
+      sp.scale.set(cl.facing * 0.38, 0.38);
       sp.tint = world.heroDef.palette.accent;
       sp.alpha = ca * 0.78;
       this.synergyFxGfx
@@ -1632,6 +1764,7 @@ export class CombatRenderer {
     for (const s of this.pickupShadows) s.visible = false;
     for (const s of this.pickupGlows) s.visible = false;
     for (const s of this.afterimageSprites) s.visible = false;
+    for (const s of this.nohPhantomSprites) s.visible = false;
     for (const s of this.eliteRingSprites) s.visible = false;
     for (const s of this.burstSprites) s.visible = false;
     for (const t of this.damageTexts) t.visible = false;

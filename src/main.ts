@@ -30,19 +30,26 @@ import {
   damageHero,
   refreshActiveSynergies,
   resetWorldSim,
+  rollPendingChestReward,
   selectUpgradeChoice,
   spawnBossSafely,
   stepWorldSim,
+  switchPendingEvolutionWeapon,
   togglePause,
   triggerPerfectDodge,
+  type DamageSourceId,
+  type DeathRecap,
   type GamePhase,
+  type HeroDamageSourceInfo,
+  type PendingChestReward,
   type WorldSimState,
 } from './sim/worldSim.ts';
 import { HudAndInputController, type AppScreen } from './ui/hud.ts';
 
 export interface DebugGameHandle {
   world: WorldSimState;
-  debugKillHero: () => void;
+  debugKillHero: (source?: HeroDamageSourceInfo) => void;
+  debugOpenChest: (fromBoss?: boolean) => void;
   debugTriggerPerfectDodge: () => void;
   debugDamageBoss: (amount: number) => void;
   debugGiveEvolveCharm: (count?: number) => void;
@@ -101,6 +108,10 @@ export interface DebugGameHandle {
     bossIntroTimer: number;
     victory: boolean;
     dashRemaining: number;
+    deathRecap: DeathRecap | null;
+    damageBySource: Record<DamageSourceId, number>;
+    pendingChestReward: PendingChestReward | null;
+    encirclementCount: number;
     dashCooldownRemaining: number;
     invulnRemaining: number;
     tickCount: number;
@@ -154,7 +165,7 @@ async function boot(): Promise<void> {
   const audio = new AudioEngine(save.muted);
   const [pixi, gameAssets] = await Promise.all([
     createPixiContext(canvasMount),
-    loadGameAssets(),
+    loadGameAssets(initialHeroId),
   ]);
   pixi.app.ticker.minFPS = 4;
   const world = createWorldSim(HEROES[initialHeroId], {
@@ -185,8 +196,10 @@ async function boot(): Promise<void> {
     onSelectHero: (heroId) => {
       save = { ...save, selectedHeroId: heroId };
       persistSave(save);
+      void gameAssets.ensureHeroAtlas(heroId);
     },
-    onStartRun: (heroId) => {
+    onStartRun: async (heroId) => {
+      await gameAssets.ensureHeroAtlas(heroId);
       gameOverRecorded = false;
       save = { ...save, selectedHeroId: heroId };
       persistSave(save);
@@ -238,9 +251,16 @@ async function boot(): Promise<void> {
     },
     onSelectUpgrade: (idx) => {
       selectUpgradeChoice(world, idx);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+    },
+    onSwitchEvoWeapon: (wid) => {
+      if (switchPendingEvolutionWeapon(world, wid)) {
+        hud.refreshLevelUpModal(world);
+      }
     },
     onClaimChest: () => {
       claimChestReward(world);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
     },
     onRestart: () => {
       gameOverRecorded = false;
@@ -256,6 +276,13 @@ async function boot(): Promise<void> {
       renderer.resetEffects();
       hud.setScreen('title');
     },
+    onOpenShopFromGameOver: () => {
+      audio.stopBgm();
+      audio.setSuspended(true);
+      world.phase = 'paused';
+      renderer.resetEffects();
+      hud.setScreen('shop');
+    },
   });
 
   hud.setHero(initialHeroId);
@@ -263,11 +290,33 @@ async function boot(): Promise<void> {
 
   window.__SPIRIT_PACT__ = {
     world,
-    debugKillHero: () => {
+    debugKillHero: (source?: HeroDamageSourceInfo) => {
       world.revivesRemaining = 0;
       world.hero.invulnRemaining = 0;
       world.hero.damageInvulnRemaining = 0;
-      damageHero(world, world.hero.hp + 999);
+      const src: HeroDamageSourceInfo = source ?? {
+        key: 'e_tengu',
+        x: world.hero.x + 88,
+        y: world.hero.y - 24,
+      };
+      // Seed realistic recent hits if none recorded yet
+      if (world.recentHits.length === 0) {
+        damageHero(world, 18, src);
+        world.hero.damageInvulnRemaining = 0;
+      }
+      damageHero(world, world.hero.hp + 999, src);
+      renderer.render(world, 1, 1 / 60, save.shakeScale);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+      pixi.app.render();
+    },
+    debugOpenChest: (fromBoss = true) => {
+      world.chest.active = false;
+      world.chest.fromBoss = fromBoss;
+      world.pendingChestReward = rollPendingChestReward(world);
+      world.phase = 'chest';
+      renderer.render(world, 1, 1 / 60, save.shakeScale);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
+      pixi.app.render();
     },
     debugTriggerPerfectDodge: () => {
       triggerPerfectDodge(world);
@@ -293,6 +342,8 @@ async function boot(): Promise<void> {
         world.evolutions,
         world.evolveCharms,
         save.language,
+        world.selectedEvoWeapon ?? undefined,
+        world.heroDef.id,
       );
       if (world.pendingUpgradeChoices.length > 0) {
         world.phase = 'levelup';
@@ -410,6 +461,10 @@ async function boot(): Promise<void> {
       bossIntroTimer: world.bossIntroTimer,
       victory: world.victory,
       dashRemaining: world.hero.dashRemaining,
+      deathRecap: world.deathRecap,
+      damageBySource: { ...world.damageBySource },
+      pendingChestReward: world.pendingChestReward,
+      encirclementCount: world.encirclementRings.length,
       dashCooldownRemaining: world.hero.dashCooldownRemaining,
       invulnRemaining: world.hero.invulnRemaining,
       tickCount: world.tickCount,
@@ -493,6 +548,22 @@ async function boot(): Promise<void> {
         hud.showToast(I18N[save.language].vortexToast, 1.4);
       } else if (world.events.synergyTriggered === 'syn_spirit_reflow') {
         hud.showToast(I18N[save.language].reflowToast, 1.4);
+      } else if (world.events.synergyTriggered) {
+        const sDef = SYNERGIES[world.events.synergyTriggered];
+        hud.showToast(save.language === 'en' ? sDef.nameEn : sDef.name, 1.3);
+      }
+      if (world.events.breachAlert) {
+        audio.playBossAlert();
+        hud.showToast(I18N[save.language].breachAlertToast, 2.4);
+      }
+      if (world.events.breachDodge) {
+        audio.playPerfectDodge();
+        hud.showToast(I18N[save.language].breachDodgeToast, 1.8);
+      }
+      if (world.ultCharge >= 100 && !world.ultReadyNotified && world.phase === 'playing') {
+        world.ultReadyNotified = true;
+        const uName = save.language === 'en' ? world.heroDef.ultNameEn : world.heroDef.ultNameZh;
+        hud.showToast(`${I18N[save.language].ultReadyToastPrefix}${uName}`, 2.0);
       }
       if (world.events.wispKingAlert) {
         audio.playBossAlert();

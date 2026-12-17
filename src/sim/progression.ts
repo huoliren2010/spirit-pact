@@ -1,3 +1,4 @@
+import type { HeroId } from '../data/heroes.ts';
 import type { Language } from '../data/save.ts';
 import {
   EVOLUTIONS,
@@ -6,7 +7,7 @@ import {
   SYNERGIES,
   WEAPONS,
   WEAPON_IDS,
-  canEvolveWeapon,
+  getEvolvableWeapons,
   type EvolutionId,
   type PassiveId,
   type PassiveLevels,
@@ -29,6 +30,7 @@ export interface UpgradeOption {
   description: string;
   goldBorder?: boolean;
   linkBadge?: string;
+  lockoutHint?: string;
 }
 
 export function xpToNextLevel(level: number): number {
@@ -42,6 +44,7 @@ function resolveLinkMetadata(
   weapons: WeaponLevels,
   passives: PassiveLevels,
   lang: Language,
+  heroId: HeroId,
 ): { goldBorder: boolean; linkBadge?: string } {
   const unlockPrefix = lang === 'en' ? 'Unlocks: ' : '选后解锁：';
   const needPrefix = lang === 'en' ? 'Needs: ' : '还差：';
@@ -55,12 +58,72 @@ function resolveLinkMetadata(
     if (selfActive) return null; // already owns this piece
     const synName = lang === 'en' ? SYNERGIES[synId].nameEn : SYNERGIES[synId].name;
     if (partnerActive) {
-      // Gold highlight ONLY when choosing this card immediately unlocks the synergy
       return { goldBorder: true, linkBadge: `${unlockPrefix}${synName}` };
     }
-    // Missing-partner hint stays understated without gold frame
     return { goldBorder: false, linkBadge: `${needPrefix}${partnerName}` };
   };
+
+  // Hero-exclusive awakening synergies (checked first so hero signature builds glow!)
+  if (heroId === 'hero_miko') {
+    if (kind === 'weapon' && id === 'w_talisman' && weapons.w_talisman < 3) {
+      const res = checkPair(
+        'syn_miko_divine_seal',
+        false,
+        weapons.w_talisman + 1 >= 3 && passives.p_bell >= 1,
+        lang === 'en' ? PASSIVES.p_bell.nameEn : PASSIVES.p_bell.name,
+      );
+      if (res && (weapons.w_talisman + 1 >= 3 || passives.p_bell >= 1)) return res;
+    }
+    if (kind === 'passive' && id === 'p_bell') {
+      const res = checkPair(
+        'syn_miko_divine_seal',
+        passives.p_bell > 0,
+        weapons.w_talisman >= 3,
+        lang === 'en' ? `${WEAPONS.w_talisman.nameEn} Lv.3` : `${WEAPONS.w_talisman.name} Lv.3`,
+      );
+      if (res && res.goldBorder) return res;
+    }
+  } else if (heroId === 'hero_ronin') {
+    if (kind === 'weapon' && id === 'w_blade' && weapons.w_blade < 3) {
+      const res = checkPair(
+        'syn_ronin_iaido_recall',
+        false,
+        weapons.w_blade + 1 >= 3 && passives.p_haste >= 1,
+        lang === 'en' ? PASSIVES.p_haste.nameEn : PASSIVES.p_haste.name,
+      );
+      if (res && (weapons.w_blade + 1 >= 3 || passives.p_haste >= 1)) return res;
+    }
+    if (kind === 'passive' && id === 'p_haste') {
+      const res = checkPair(
+        'syn_ronin_iaido_recall',
+        passives.p_haste > 0,
+        weapons.w_blade >= 3,
+        lang === 'en' ? `${WEAPONS.w_blade.nameEn} Lv.3` : `${WEAPONS.w_blade.name} Lv.3`,
+      );
+      if (res && res.goldBorder) return res;
+    }
+  } else if (heroId === 'hero_kitsune') {
+    if (kind === 'weapon' && id === 'w_kitsune_ring' && weapons.w_kitsune_ring < 3) {
+      const res = checkPair(
+        'syn_kitsune_foxfire_detonate',
+        false,
+        weapons.w_kitsune_ring + 1 >= 3 && passives.p_spirit >= 1,
+        lang === 'en' ? PASSIVES.p_spirit.nameEn : PASSIVES.p_spirit.name,
+      );
+      if (res && (weapons.w_kitsune_ring + 1 >= 3 || passives.p_spirit >= 1)) return res;
+    }
+    if (kind === 'passive' && id === 'p_spirit') {
+      const res = checkPair(
+        'syn_kitsune_foxfire_detonate',
+        passives.p_spirit > 0,
+        weapons.w_kitsune_ring >= 3,
+        lang === 'en'
+          ? `${WEAPONS.w_kitsune_ring.nameEn} Lv.3`
+          : `${WEAPONS.w_kitsune_ring.name} Lv.3`,
+      );
+      if (res && res.goldBorder) return res;
+    }
+  }
 
   if (kind === 'passive' && id === 'p_spirit') {
     const partner = lang === 'en' ? PASSIVES.p_haste.nameEn : PASSIVES.p_haste.name;
@@ -96,6 +159,34 @@ function resolveLinkMetadata(
   return { goldBorder: false };
 }
 
+export function buildEvolutionPairOptions(wid: WeaponId, lang: Language = 'zh'): UpgradeOption[] {
+  const unlockPrefix = lang === 'en' ? 'Unlocks: ' : '选后解锁：';
+  const wDef = WEAPONS[wid];
+  const [evoA, evoB] = wDef.evoChoices;
+  return wDef.evoChoices.map((evoId) => {
+    const evo = EVOLUTIONS[evoId];
+    const otherEvo = EVOLUTIONS[evoId === evoA ? evoB : evoA];
+    const evoName = lang === 'en' ? evo.nameEn : evo.name;
+    const otherName = lang === 'en' ? otherEvo.nameEn : otherEvo.name;
+    return {
+      kind: 'evolution',
+      id: evoId,
+      weaponId: wid,
+      nextLevel: 6,
+      maxLevel: 6,
+      name: evoName,
+      tag: lang === 'en' ? `EVO · ${evo.branch}` : `进化路线 ${evo.branch}`,
+      description: lang === 'en' ? evo.descriptionEn : evo.description,
+      goldBorder: true,
+      linkBadge: `${unlockPrefix}${evoName}`,
+      lockoutHint:
+        lang === 'en'
+          ? `Locks out: ${otherName}`
+          : `选择后本局锁定，放弃「${otherName}」`,
+    };
+  });
+}
+
 export function pickThreeUpgrades(
   weapons: WeaponLevels,
   passives: PassiveLevels,
@@ -103,33 +194,15 @@ export function pickThreeUpgrades(
   evolutions: WeaponEvolutions = { w_talisman: null, w_blade: null, w_kitsune_ring: null },
   evolveCharms = 0,
   lang: Language = 'zh',
+  preferredEvoWeapon?: WeaponId,
+  heroId: HeroId = 'hero_miko',
 ): UpgradeOption[] {
-  const unlockPrefix = lang === 'en' ? 'Unlocks: ' : '选后解锁：';
-  const evoOptions: UpgradeOption[] = [];
-
-  for (const wid of WEAPON_IDS) {
-    if (canEvolveWeapon(wid, weapons, evolutions, evolveCharms)) {
-      const wDef = WEAPONS[wid];
-      for (const evoId of wDef.evoChoices) {
-        const evo = EVOLUTIONS[evoId];
-        const evoName = lang === 'en' ? evo.nameEn : evo.name;
-        evoOptions.push({
-          kind: 'evolution',
-          id: evoId,
-          weaponId: wid,
-          nextLevel: 6,
-          maxLevel: 6,
-          name: evoName,
-          tag: lang === 'en' ? `EVO · ${evo.branch}` : `进化路线 ${evo.branch}`,
-          description: lang === 'en' ? evo.descriptionEn : evo.description,
-          goldBorder: true,
-          linkBadge: `${unlockPrefix}${evoName}`,
-        });
-      }
-      // Present the two A/B evolution branches + 1 extra pool option if available
-      break;
-    }
-  }
+  const evolvable = getEvolvableWeapons(weapons, evolutions, evolveCharms);
+  const activeEvoWid =
+    preferredEvoWeapon && evolvable.includes(preferredEvoWeapon)
+      ? preferredEvoWeapon
+      : evolvable[0];
+  const evoOptions: UpgradeOption[] = activeEvoWid ? buildEvolutionPairOptions(activeEvoWid, lang) : [];
 
   const pool: UpgradeOption[] = [];
 
@@ -138,7 +211,7 @@ export function pickThreeUpgrades(
     const cur = weapons[wid] ?? 0;
     if (cur < def.maxLevel) {
       const next = cur + 1;
-      const meta = resolveLinkMetadata('weapon', wid, weapons, passives, lang);
+      const meta = resolveLinkMetadata('weapon', wid, weapons, passives, lang, heroId);
       pool.push({
         kind: 'weapon',
         id: wid,
@@ -158,7 +231,7 @@ export function pickThreeUpgrades(
     const cur = passives[pid] ?? 0;
     if (cur < def.maxLevel) {
       const next = cur + 1;
-      const meta = resolveLinkMetadata('passive', pid, weapons, passives, lang);
+      const meta = resolveLinkMetadata('passive', pid, weapons, passives, lang, heroId);
       pool.push({
         kind: 'passive',
         id: pid,

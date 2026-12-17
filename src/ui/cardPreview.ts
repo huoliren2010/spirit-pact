@@ -153,6 +153,57 @@ function drawTargetYokai(
   }
 }
 
+export function drawChestHeroPreviewFrame(
+  ctx: CanvasRenderingContext2D,
+  tSec: number,
+  w = 132,
+  h = 106,
+): void {
+  preloadCardPreviewAssets();
+  ctx.clearRect(0, 0, w, h);
+  const cx = w * 0.5;
+  const cy = h * 0.56;
+  const pulse = 0.88 + Math.sin(tSec * 4.5) * 0.12;
+
+  const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 56 * pulse);
+  grad.addColorStop(0, 'rgba(255, 232, 117, 0.55)');
+  grad.addColorStop(0.55, 'rgba(61, 245, 255, 0.22)');
+  grad.addColorStop(1, 'rgba(11, 15, 31, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = 'rgba(255, 211, 107, 0.5)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 38 * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const bob = Math.sin(tSec * 3.2) * 3;
+  drawAtlasFrame(ctx, 'prop_chest', cx, cy + 20 + bob, 0.72);
+
+  for (let i = 0; i < 6; i++) {
+    const ang = tSec * 1.6 + (i / 6) * Math.PI * 2;
+    const sx = cx + Math.cos(ang) * 44;
+    const sy = cy - 4 + Math.sin(ang) * 28;
+    const r = 1.8 + Math.sin(tSec * 5 + i) * 0.9;
+    ctx.fillStyle = i % 2 === 0 ? '#ffd36b' : '#7df9ff';
+    ctx.beginPath();
+    ctx.arc(sx, sy, Math.max(0.8, r), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+export function drawAtlasIconPreview(
+  ctx: CanvasRenderingContext2D,
+  frameName: string,
+  w = 48,
+  h = 48,
+): void {
+  preloadCardPreviewAssets();
+  ctx.clearRect(0, 0, w, h);
+  drawAtlasFrame(ctx, frameName, w * 0.5, h * 0.54, 0.74);
+}
+
 /**
  * 2-second looping Canvas2D simulation preview using real Atlas character,
  * enemy, projectile, and pixelfx textures:
@@ -160,7 +211,7 @@ function drawTargetYokai(
  */
 export function drawUpgradePreviewFrame(
   ctx: CanvasRenderingContext2D,
-  opt: UpgradeOption,
+  opt: UpgradeOption | { id: string },
   tSec: number,
   w = 220,
   h = 74,
@@ -376,6 +427,40 @@ export function drawUpgradePreviewFrame(
         0.88,
         { rotation: i * 0.28, tint: '#ffe875' },
       );
+    }
+  } else if (id === 'syn_miko_divine_seal') {
+    drawHero(hx, hy, 0.09);
+    drawTargetYokai(ctx, 'enemy_kappa', 'enemy_kappa_flash', ex, ey, (phase - 0.35) * 1.45);
+    const r = 16 + phase * 42;
+    ctx.strokeStyle = `rgba(61, 245, 255, ${1 - phase})`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(hx + 12, hy - 22, r, 0, Math.PI * 2);
+    ctx.stroke();
+    drawAtlasFrame(ctx, 'proj_talisman', hx + 28, hy - 24, 0.86, { tint: '#3df5ff' });
+  } else if (id === 'syn_ronin_iaido_recall') {
+    drawHero(hx, hy, 0.09, { dashTilt: phase < 0.35 ? 0.2 : 0 });
+    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex - 10, ey, (phase - 0.3) * 1.4);
+    for (let k = 0; k < 3; k++) {
+      const bx = ex - (phase * 115) + k * 16;
+      if (bx > hx - 8) {
+        drawAtlasFrame(ctx, 'proj_blade', bx, hy - 24 + (k - 1) * 9, 0.85, {
+          tint: '#ffd36b',
+          rotation: phase * 14 + k,
+        });
+      }
+    }
+  } else if (id === 'syn_kitsune_foxfire_detonate') {
+    drawHero(hx, hy, 0.09);
+    drawTargetYokai(ctx, 'enemy_lantern', 'enemy_lantern_flash', ex, ey, (phase - 0.35) * 1.45);
+    drawAtlasFrame(ctx, 'proj_foxfire', ex - 18, hy - 22, 0.72, { tint: '#3df5ff' });
+    if (phase > 0.35) {
+      const br = 12 + ((phase - 0.35) / 0.65) * 32;
+      ctx.strokeStyle = `rgba(255, 211, 107, ${1 - (phase - 0.35) / 0.65})`;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(ex, ey - 18, br, 0, Math.PI * 2);
+      ctx.stroke();
     }
   } else if (id === 'fallback_heal') {
     drawHero(w * 0.45, hy, 0.092);

@@ -29,6 +29,7 @@ import {
   canEvolveWeapon,
   computeWeaponStats,
   evaluateActiveSynergies,
+  getEvolvableWeapons,
   type PassiveLevels,
 } from '../src/data/weapons.ts';
 import { createBossState, spawnBossState, stepBossState } from '../src/sim/bossSim.ts';
@@ -61,16 +62,19 @@ import {
   applyPickupEffect,
   claimChestReward,
   createWorldSim,
+  damageHero,
   hitBreakable,
   hitEnemy,
   recordGemPickup,
   refreshActiveSynergies,
   resetWorldSim,
+  rollPendingChestReward,
   selectUpgradeChoice,
   spawnBreakable,
   spawnEnemy,
   stepPickupCombo,
   stepWorldSim,
+  switchPendingEvolutionWeapon,
   triggerPerfectDodge,
   triggerUltimate,
 } from '../src/sim/worldSim.ts';
@@ -1159,5 +1163,161 @@ describe('M11: 3-Hero Roster, Traits, Unique Ultimates & Save Persistence', () =
     // Invalid hero id falls back safely to hero_miko
     storeMap.set('spirit_pact_save_v1', JSON.stringify({ selectedHeroId: 'bad_id' }));
     expect(loadSave(store).selectedHeroId).toBe('hero_miko');
+  });
+});
+
+describe('M12: Evo Switcher, Pre-rolled Chest, Death Recap/DPS, 9m Encirclement & 3 Hero Synergies', () => {
+  it('supports switching between 2+ evolvable weapons while keeping the 3rd non-evo card identical', () => {
+    const world = createWorldSim(HERO_MIKO, { seed: 404 });
+    world.weapons.w_talisman = 5;
+    world.weapons.w_blade = 5;
+    world.evolveCharms = 1;
+
+    const evolvable = getEvolvableWeapons(world.weapons, world.evolutions, world.evolveCharms);
+    expect(evolvable).toEqual(['w_talisman', 'w_blade']);
+
+    world.pendingUpgradeChoices = pickThreeUpgrades(
+      world.weapons,
+      world.passives,
+      () => 0.42,
+      world.evolutions,
+      world.evolveCharms,
+      'zh',
+      undefined,
+      world.heroDef.id,
+    );
+    world.phase = 'levelup';
+    expect(world.pendingUpgradeChoices.length).toBe(3);
+    expect(world.pendingUpgradeChoices[0]?.kind).toBe('evolution');
+    expect(world.pendingUpgradeChoices[0]?.weaponId).toBe('w_talisman');
+    expect(world.pendingUpgradeChoices[0]?.lockoutHint).toContain('选择后本局锁定');
+    expect(world.pendingUpgradeChoices[2]?.kind).not.toBe('evolution');
+    const stableThirdId = world.pendingUpgradeChoices[2]!.id;
+
+    expect(switchPendingEvolutionWeapon(world, 'w_blade')).toBe(true);
+    expect(world.pendingUpgradeChoices[0]?.weaponId).toBe('w_blade');
+    expect(world.pendingUpgradeChoices[1]?.weaponId).toBe('w_blade');
+    expect(world.pendingUpgradeChoices[2]?.id).toBe(stableThirdId);
+  });
+
+  it('pre-rolls chest loot accurately for Boss (100% charm) vs Elite and applies it 1:1 on claim', () => {
+    const bossWorld = createWorldSim(HERO_MIKO, { seed: 12 });
+    bossWorld.hero.hp = 35;
+    bossWorld.chest.fromBoss = true;
+    const bossReward = rollPendingChestReward(bossWorld);
+    expect(bossReward.fromBoss).toBe(true);
+    expect(bossReward.grantedCharm).toBe(true);
+    expect(bossReward.stardust).toBe(50);
+    expect(bossReward.weaponUpgrade).not.toBeNull();
+    bossWorld.pendingChestReward = bossReward;
+    bossWorld.phase = 'chest';
+    claimChestReward(bossWorld);
+    expect(bossWorld.evolveCharms).toBe(1);
+    expect(bossWorld.chestStardustBonus).toBe(50 + bossReward.stardustInsteadOfWeapon);
+    expect(bossWorld.weapons[bossReward.weaponUpgrade!.weaponId]).toBe(bossReward.weaponUpgrade!.newLevel);
+
+    // Elite chest: deterministic RNG check (0.05 < 0.35 -> charm, 0.90 >= 0.35 -> no charm)
+    const eliteNoCharm = createWorldSim(HERO_MIKO, { seed: 12 });
+    eliteNoCharm.rngState = 0x7fffffff; // ~0.5 -> no charm (<0.35 false)
+    eliteNoCharm.chest.fromBoss = false;
+    const rNoCharm = rollPendingChestReward(eliteNoCharm);
+    expect(rNoCharm.fromBoss).toBe(false);
+    expect(rNoCharm.stardust).toBe(50);
+    expect(rNoCharm.grantedCharm).toBe(false);
+  });
+
+  it('tracks 3s recentHits, DeathRecap killer tips, and weapon/ult/synergy damageBySource', () => {
+    const world = createWorldSim(HERO_MIKO, { seed: 77 });
+    const eid = spawnEnemy(world, 'e_skeleton', 110, 0, 1);
+    world.enemies.hp[eid] = 900;
+    world.enemies.maxHp[eid] = 900;
+    hitEnemy(world, eid, 60, 1, 0, 10, 0xffffff, false, 'hit', false, true, 'w_talisman');
+    expect(world.damageBySource.w_talisman).toBeGreaterThan(0);
+
+    world.revivesRemaining = 0;
+    damageHero(world, 20, { key: 'e_tengu', x: 140, y: -20 });
+    world.hero.damageInvulnRemaining = 0;
+    damageHero(world, 500, { key: 'e_tengu', x: 140, y: -20 });
+    expect(world.phase).toBe('gameover');
+    expect(world.deathRecap).not.toBeNull();
+    expect(world.deathRecap?.killerKey).toBe('e_tengu');
+    expect(world.deathRecap?.recent3sHits).toBe(2);
+    expect(world.deathRecap?.recent3sDamage).toBeGreaterThanOrEqual(520);
+    expect(world.deathRecap?.tipZh).toContain('红色箭头');
+  });
+
+  it('spawns 9:00 encirclement ring with 52° breach gap and rewards +25 Ult on dash-through', () => {
+    const world = createWorldSim(HERO_RONIN, { seed: 900 });
+    world.elapsedSec = 540;
+    stepWorldSim(world, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(world.encirclementStage).toBe(1);
+    expect(world.encirclementRings.length).toBe(1);
+    expect(world.events.breachAlert).toBe(true);
+
+    const ring = world.encirclementRings[0]!;
+    expect(ring.gapHalfRad).toBeCloseTo((26 * Math.PI) / 180, 3);
+    // Position hero right inside the breach gap radius during active dash
+    const dist = ring.radius - 10;
+    world.hero.x = ring.x + Math.cos(ring.gapAngle) * dist;
+    world.hero.y = ring.y + Math.sin(ring.gapAngle) * dist;
+    world.hero.dashRemaining = 0.14;
+    world.ultCharge = 10;
+    stepWorldSim(world, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    expect(world.events.breachDodge).toBe(true);
+    expect(world.ultCharge).toBeGreaterThanOrEqual(35);
+    expect(world.breachSpeedBoostTimer).toBeGreaterThan(1.0);
+  });
+
+  it('unlocks and triggers all 3 hero-exclusive synergies (Miko, Ronin, Kitsune)', () => {
+    // 1. Miko: syn_miko_divine_seal (w_talisman>=3 + p_bell>=1) fires on 6th volley
+    const miko = createWorldSim(HERO_MIKO, { seed: 101 });
+    miko.weapons.w_talisman = 3;
+    miko.passives.p_bell = 1;
+    refreshActiveSynergies(miko);
+    expect(miko.activeSynergies).toContain('syn_miko_divine_seal');
+    const mEid = spawnEnemy(miko, 'e_lantern', 90, 0, 1);
+    miko.enemies.hp[mEid] = 5000;
+    miko.enemies.maxHp[mEid] = 5000;
+    miko.talismanVolleyCount = 5;
+    miko.weaponCooldowns.w_talisman = 0;
+    stepWorldSim(miko, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(miko.events.synergyTriggered).toBe('syn_miko_divine_seal');
+
+    // 2. Ronin: syn_ronin_iaido_recall (w_blade>=3 + p_haste>=1) recalls blades on dash landing
+    const ronin = createWorldSim(HERO_RONIN, { seed: 202 });
+    ronin.weapons.w_blade = 3;
+    ronin.passives.p_haste = 1;
+    refreshActiveSynergies(ronin);
+    expect(ronin.activeSynergies).toContain('syn_ronin_iaido_recall');
+    const rEid = spawnEnemy(ronin, 'e_lantern', 130, 0, 1);
+    ronin.enemies.hp[rEid] = 5000;
+    ronin.enemies.maxHp[rEid] = 5000;
+    ronin.weaponCooldowns.w_blade = 0;
+    stepWorldSim(ronin, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    expect(ronin.projectiles.activeCount).toBeGreaterThanOrEqual(1);
+    ronin.hero.dashRemaining = FIXED_DT * 0.5;
+    ronin.hero.dashDirX = 1;
+    ronin.hero.dashDirY = 0;
+    stepWorldSim(ronin, { moveX: 1, moveY: 0, magnitude: 1, dash: false, ult: false }, FIXED_DT);
+    expect(ronin.events.synergyTriggered).toBe('syn_ronin_iaido_recall');
+    const bPid = ronin.projectiles.activeIds[0]!;
+    expect(ronin.projectiles.boomerangReturning[bPid]).toBe(1);
+    expect(ronin.projectiles.evoTag[bPid]).toBe(4);
+
+    // 3. Kitsune: syn_kitsune_foxfire_detonate (w_kitsune_ring>=3 + p_spirit>=1) detonates burning enemy
+    const kitsune = createWorldSim(HERO_KITSUNE, { seed: 303 });
+    kitsune.weapons.w_kitsune_ring = 3;
+    kitsune.passives.p_spirit = 1;
+    refreshActiveSynergies(kitsune);
+    expect(kitsune.activeSynergies).toContain('syn_kitsune_foxfire_detonate');
+    const orbRadius = computeWeaponStats('w_kitsune_ring', 3, kitsune.passives, null).speedOrRadius;
+    const kEid = spawnEnemy(kitsune, 'e_skeleton', orbRadius, -14, 1);
+    kitsune.enemies.hp[kEid] = 5000;
+    kitsune.enemies.maxHp[kEid] = 5000;
+    kitsune.enemies.burnTimer[kEid] = 3;
+    kitsune.foxfireAngle = 0;
+    stepWorldSim(kitsune, { moveX: 0, moveY: 0, magnitude: 0, dash: false, ult: false }, FIXED_DT);
+    expect(kitsune.events.synergyTriggered).toBe('syn_kitsune_foxfire_detonate');
+    expect(kitsune.damageBySource.synergy).toBeGreaterThan(0);
   });
 });

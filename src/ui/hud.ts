@@ -13,6 +13,7 @@ import {
   PASSIVES,
   SYNERGIES,
   WEAPONS,
+  getEvolvableWeapons,
   type PassiveId,
   type WeaponId,
 } from '../data/weapons.ts';
@@ -20,8 +21,19 @@ import type { ViewportMetrics } from '../render/pixiApp.ts';
 import { isHeroInvulnerable } from '../sim/heroSim.ts';
 import { combineInputAxes, type NormalizedInput, type RawInputAxes } from '../sim/input.ts';
 import type { UpgradeOption } from '../sim/progression.ts';
-import type { GamePhase, WorldSimState } from '../sim/worldSim.ts';
-import { drawUpgradePreviewFrame, preloadCardPreviewAssets } from './cardPreview.ts';
+import {
+  rollPendingChestReward,
+  type DamageSourceId,
+  type GamePhase,
+  type PendingChestReward,
+  type WorldSimState,
+} from '../sim/worldSim.ts';
+import {
+  drawAtlasIconPreview,
+  drawChestHeroPreviewFrame,
+  drawUpgradePreviewFrame,
+  preloadCardPreviewAssets,
+} from './cardPreview.ts';
 import { HERO_UI_ASSETS } from './heroAssets.ts';
 
 export type AppScreen = 'title' | 'charselect' | 'shop' | 'game';
@@ -31,7 +43,7 @@ const JOYSTICK_DEADZONE = 5;
 
 export interface HudCallbacks {
   onFirstGesture?: () => void;
-  onStartRun: (heroId: HeroId) => void;
+  onStartRun: (heroId: HeroId) => void | Promise<void>;
   onSelectHero?: (heroId: HeroId) => void;
   onBuyShopItem: (id: ShopUpgradeId) => void;
   onToggleMute: () => void;
@@ -40,9 +52,11 @@ export interface HudCallbacks {
   onToggleDifficulty: () => void;
   onTogglePause: () => void;
   onSelectUpgrade: (index: number) => void;
+  onSwitchEvoWeapon: (wid: WeaponId) => void;
   onClaimChest: () => void;
   onRestart: () => void;
   onReturnTitle: () => void;
+  onOpenShopFromGameOver: () => void;
 }
 
 export class HudAndInputController {
@@ -90,13 +104,19 @@ export class HudAndInputController {
 
   private readonly pauseModal: HTMLElement;
   private readonly levelUpModal: HTMLElement;
+  private readonly evoWeaponTabs: HTMLElement;
   private readonly upgradeGrid: HTMLElement;
   private readonly chestModal: HTMLElement;
+  private readonly chestLootGrid: HTMLElement;
+  private readonly chestHeroCanvas: HTMLCanvasElement;
   private readonly gameOverModal: HTMLElement;
   private readonly finalTimeEl: HTMLElement;
   private readonly finalKillsEl: HTMLElement;
   private readonly finalLevelEl: HTMLElement;
   private readonly finalStardustEl: HTMLElement;
+  private readonly gameOverRecapBox: HTMLElement;
+  private readonly gameOverDpsList: HTMLElement;
+  private readonly gameOverShrineGoal: HTMLElement;
 
   private readonly keysDown = new Set<string>();
   private dashQueued = false;
@@ -132,6 +152,8 @@ export class HudAndInputController {
   private cachedBossPhase = 1;
   private lastTelemetryAt = 0;
   private previewRafId: number | null = null;
+  private chestRafId: number | null = null;
+  private renderedChestRewardRef: PendingChestReward | null = null;
   private previewCanvases: Array<{ canvas: HTMLCanvasElement; opt: UpgradeOption }> = [];
   private activeHeroId: HeroId = 'hero_miko';
 
@@ -249,7 +271,7 @@ export class HudAndInputController {
       </div>
 
       <div class="modal-backdrop" id="pause-modal" role="dialog" aria-modal="true">
-        <div class="modal-panel gameover-panel">
+        <div class="modal-panel pause-modal-panel">
           <div class="modal-header">
             <h2 class="modal-title" id="pause-title">夜行暂停</h2>
           </div>
@@ -272,20 +294,22 @@ export class HudAndInputController {
             <h2 class="modal-title" id="levelup-title">灵契觉醒 · 升级三选一</h2>
             <p class="modal-subtitle" id="levelup-sub">点击卡片或按 1 / 2 / 3 选择强化</p>
           </div>
+          <div class="evo-weapon-tabs hidden" id="evo-weapon-tabs"></div>
           <div class="upgrade-grid" id="upgrade-grid"></div>
         </div>
       </div>
 
       <div class="modal-backdrop" id="chest-modal" role="dialog" aria-modal="true">
-        <div class="modal-panel gameover-panel">
+        <div class="modal-panel chest-modal-panel">
+          <div class="chest-hero-stage">
+            <canvas id="chest-hero-canvas" width="132" height="106"></canvas>
+          </div>
           <div class="modal-header">
-            <h2 class="modal-title" id="chest-title">赤鬼宝箱</h2>
+            <h2 class="modal-title" id="chest-title">赤鬼神赐宝箱</h2>
             <p class="modal-subtitle" id="chest-sub">讨伐 Boss 获得神明赏赐！</p>
           </div>
-          <div class="stat-cell">
-            <div class="stat-label">+50 星尘 · +45 HP · 武器进阶</div>
-          </div>
-          <button type="button" class="btn-primary" id="btn-claim-chest">收下赏赐</button>
+          <div class="chest-loot-grid" id="chest-loot-grid"></div>
+          <button type="button" class="btn-primary chest-claim-btn" id="btn-claim-chest">收下赏赐</button>
         </div>
       </div>
 
@@ -295,6 +319,7 @@ export class HudAndInputController {
             <h2 class="modal-title" id="gameover-title" style="color: #ff3d6e;">夜行陨落</h2>
             <p class="modal-subtitle" id="gameover-sub">百鬼夜行仍在继续，重整灵契再战！</p>
           </div>
+          <div class="gameover-recap-box hidden" id="gameover-recap-box"></div>
           <div class="gameover-stats">
             <div class="stat-cell">
               <div class="stat-label" id="lbl-survived">存活时间</div>
@@ -313,8 +338,13 @@ export class HudAndInputController {
               <div class="stat-value" id="final-stardust" style="color: #ffd36b;">+0</div>
             </div>
           </div>
+          <div class="gameover-dps-wrap" id="gameover-dps-wrap">
+            <div class="gameover-dps-list" id="gameover-dps-list"></div>
+          </div>
+          <div class="gameover-shrine-goal" id="gameover-shrine-goal"></div>
           <div class="btn-row">
             <button type="button" class="btn-primary" id="restart-btn">一键重开</button>
+            <button type="button" class="btn-secondary" id="btn-gameover-shop">前往神社供奉</button>
             <button type="button" class="btn-secondary" id="btn-gameover-title">返回标题</button>
           </div>
         </div>
@@ -365,13 +395,19 @@ export class HudAndInputController {
 
     this.pauseModal = this.requireEl('#pause-modal');
     this.levelUpModal = this.requireEl('#levelup-modal');
+    this.evoWeaponTabs = this.requireEl('#evo-weapon-tabs');
     this.upgradeGrid = this.requireEl('#upgrade-grid');
     this.chestModal = this.requireEl('#chest-modal');
+    this.chestLootGrid = this.requireEl('#chest-loot-grid');
+    this.chestHeroCanvas = this.requireEl('#chest-hero-canvas') as HTMLCanvasElement;
     this.gameOverModal = this.requireEl('#gameover-modal');
     this.finalTimeEl = this.requireEl('#final-time');
     this.finalKillsEl = this.requireEl('#final-kills');
     this.finalLevelEl = this.requireEl('#final-level');
     this.finalStardustEl = this.requireEl('#final-stardust');
+    this.gameOverRecapBox = this.requireEl('#gameover-recap-box');
+    this.gameOverDpsList = this.requireEl('#gameover-dps-list');
+    this.gameOverShrineGoal = this.requireEl('#gameover-shrine-goal');
 
     this.bindEvents();
     preloadCardPreviewAssets();
@@ -510,9 +546,24 @@ export class HudAndInputController {
 
     this.screenCharSelect.innerHTML = `
       <div class="screen-card glass-panel charselect-panel">
-        <div class="modal-header">
+        <div class="modal-header charselect-header">
           <h2 class="modal-title">${t.selectHeroTitle}</h2>
           <p class="modal-subtitle">${t.selectHeroSub}</p>
+        </div>
+        <div class="mobile-hero-tabs" id="mobile-hero-tabs">
+          ${heroOrder
+            .map((hid) => {
+              const h = HEROES[hid];
+              const hName = lang === 'en' ? h.nameEn : h.name;
+              const isSel = hid === selectedHid;
+              return `
+                <button type="button" class="mobile-hero-tab ${isSel ? 'selected' : ''}" data-mobile-hero-tab="${hid}">
+                  <img src="${HERO_UI_ASSETS[hid].portraitUrl}" alt="${hName}" class="mobile-hero-tab-avatar" />
+                  <span>${hName}</span>
+                </button>
+              `;
+            })
+            .join('')}
         </div>
         <div class="charselect-body">
           <div class="hero-grid">
@@ -568,37 +619,50 @@ export class HudAndInputController {
             </div>
           </div>
         </div>
-        <div class="btn-row">
+        <div class="btn-row charselect-footer">
           <button type="button" class="btn-secondary difficulty-toggle ${isShura ? 'shura' : ''}" id="btn-char-diff">${lang === 'en' ? 'Difficulty' : '难度'}: ${diffName}</button>
           <button type="button" class="btn-secondary" id="btn-char-back">${t.back}</button>
         </div>
       </div>
     `;
 
+    const selectHeroPreview = (hid: HeroId): void => {
+      this.save = { ...this.save, selectedHeroId: hid };
+      this.callbacks.onSelectHero?.(hid);
+      this.screenCharSelect
+        .querySelectorAll('[data-hero-card]')
+        .forEach((el) => el.classList.toggle('selected', (el as HTMLElement).dataset.heroCard === hid));
+      this.screenCharSelect
+        .querySelectorAll('[data-mobile-hero-tab]')
+        .forEach((el) => el.classList.toggle('selected', (el as HTMLElement).dataset.mobileHeroTab === hid));
+      const h = HEROES[hid];
+      const standImg = this.screenCharSelect.querySelector<HTMLImageElement>('#charselect-standee-img');
+      const nameEl = this.screenCharSelect.querySelector('#charselect-showcase-name');
+      const ultEl = this.screenCharSelect.querySelector('#charselect-showcase-ult');
+      const hName = lang === 'en' ? h.nameEn : h.name;
+      const hTitle = lang === 'en' ? h.titleEn : h.title;
+      if (standImg) {
+        standImg.src = HERO_UI_ASSETS[hid].standUrl;
+        standImg.alt = hName;
+      }
+      if (nameEl) nameEl.textContent = `${hName} · ${hTitle}`;
+      if (ultEl) {
+        ultEl.textContent = `${lang === 'en' ? h.ultNameEn : h.ultNameZh}: ${lang === 'en' ? h.ultDescEn : h.ultDescZh}`;
+      }
+    };
+
+    this.screenCharSelect.querySelectorAll<HTMLElement>('[data-mobile-hero-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const hid = tab.dataset.mobileHeroTab as HeroId | undefined;
+        if (hid) selectHeroPreview(hid);
+      });
+    });
+
     this.screenCharSelect.querySelectorAll<HTMLElement>('[data-hero-card]').forEach((card) => {
       card.addEventListener('click', (e) => {
         if ((e.target as HTMLElement | null)?.closest('[data-hero-start]')) return;
         const hid = card.dataset.heroCard as HeroId | undefined;
-        if (!hid) return;
-        this.save = { ...this.save, selectedHeroId: hid };
-        this.callbacks.onSelectHero?.(hid);
-        this.screenCharSelect
-          .querySelectorAll('[data-hero-card]')
-          .forEach((el) => el.classList.toggle('selected', (el as HTMLElement).dataset.heroCard === hid));
-        const h = HEROES[hid];
-        const standImg = this.screenCharSelect.querySelector<HTMLImageElement>('#charselect-standee-img');
-        const nameEl = this.screenCharSelect.querySelector('#charselect-showcase-name');
-        const ultEl = this.screenCharSelect.querySelector('#charselect-showcase-ult');
-        const hName = lang === 'en' ? h.nameEn : h.name;
-        const hTitle = lang === 'en' ? h.titleEn : h.title;
-        if (standImg) {
-          standImg.src = HERO_UI_ASSETS[hid].standUrl;
-          standImg.alt = hName;
-        }
-        if (nameEl) nameEl.textContent = `${hName} · ${hTitle}`;
-        if (ultEl) {
-          ultEl.textContent = `${lang === 'en' ? h.ultNameEn : h.ultNameZh}: ${lang === 'en' ? h.ultDescEn : h.ultDescZh}`;
-        }
+        if (hid) selectHeroPreview(hid);
       });
     });
 
@@ -706,6 +770,7 @@ export class HudAndInputController {
     this.requireEl('#lbl-level').textContent = t.levelLabel;
     this.requireEl('#lbl-stardust').textContent = t.stardustEarned;
     this.requireEl('#restart-btn').textContent = t.oneClickRestart;
+    this.requireEl('#btn-gameover-shop').textContent = t.shrineShopJump;
     this.requireEl('#btn-gameover-title').textContent = t.returnTitle;
     this.bossBarName.textContent = t.bossName;
     this.bossIntroTitleEl.textContent = t.bossIntroTitle;
@@ -905,6 +970,9 @@ export class HudAndInputController {
     this.requireEl('#restart-btn').addEventListener('click', () => {
       this.callbacks.onRestart();
     });
+    this.requireEl('#btn-gameover-shop').addEventListener('click', () => {
+      this.callbacks.onOpenShopFromGameOver();
+    });
     this.requireEl('#btn-gameover-title').addEventListener('click', () => {
       this.callbacks.onReturnTitle();
     });
@@ -946,6 +1014,205 @@ export class HudAndInputController {
     this.previewCanvases = [];
   }
 
+  private stopChestPreview(): void {
+    if (this.chestRafId !== null) {
+      cancelAnimationFrame(this.chestRafId);
+      this.chestRafId = null;
+    }
+  }
+
+  refreshLevelUpModal(world: WorldSimState): void {
+    const t = this.t();
+    const lang = this.save.language;
+    const evolvable = getEvolvableWeapons(world.weapons, world.evolutions, world.evolveCharms);
+    if (evolvable.length >= 2) {
+      const currentWid = world.pendingUpgradeChoices[0]?.weaponId ?? evolvable[0]!;
+      this.evoWeaponTabs.classList.remove('hidden');
+      this.evoWeaponTabs.innerHTML = `
+        <span class="evo-tabs-label">${t.evoSwitchLabel}:</span>
+        ${evolvable
+          .map((wid) => {
+            const wName = lang === 'en' ? WEAPONS[wid].nameEn : WEAPONS[wid].name;
+            return `<button type="button" class="evo-weapon-tab ${wid === currentWid ? 'active' : ''}" data-evo-wid="${wid}">${wName}</button>`;
+          })
+          .join('')}
+      `;
+      this.evoWeaponTabs.querySelectorAll<HTMLButtonElement>('[data-evo-wid]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const wid = btn.dataset.evoWid as WeaponId | undefined;
+          if (wid) this.callbacks.onSwitchEvoWeapon(wid);
+        });
+      });
+    } else {
+      this.evoWeaponTabs.classList.add('hidden');
+      this.evoWeaponTabs.innerHTML = '';
+    }
+    this.renderUpgradeCards(world.pendingUpgradeChoices);
+  }
+
+  private renderChestModal(world: WorldSimState): void {
+    this.stopChestPreview();
+    const t = this.t();
+    const lang = this.save.language;
+    const reward = world.pendingChestReward ?? rollPendingChestReward(world);
+    this.renderedChestRewardRef = world.pendingChestReward;
+
+    this.requireEl('#chest-title').textContent = reward.fromBoss ? t.chestBossTitle : t.chestEliteTitle;
+    this.requireEl('#chest-sub').textContent = reward.fromBoss ? t.chestBossSub : t.chestEliteSub;
+
+    const totalStardust = reward.stardust + reward.stardustInsteadOfWeapon;
+    const cards: Array<{ icon: string; badge: string; title: string; rare?: boolean }> = [
+      {
+        icon: 'pickup_stardust',
+        badge: lang === 'en' ? 'CURRENCY' : '灵尘馈赠',
+        title: `+${totalStardust} ${t.stardust}`,
+      },
+      {
+        icon: 'pickup_heal_pill',
+        badge: lang === 'en' ? 'RECOVERY' : '朱砂灵丹',
+        title: `+${reward.healAmount} HP`,
+      },
+    ];
+
+    if (reward.weaponUpgrade) {
+      const wDef = WEAPONS[reward.weaponUpgrade.weaponId];
+      const wName = lang === 'en' ? wDef.nameEn : wDef.name;
+      const iconMap: Record<WeaponId, string> = {
+        w_talisman: 'proj_talisman',
+        w_blade: 'proj_blade',
+        w_kitsune_ring: 'proj_foxfire',
+      };
+      cards.push({
+        icon: iconMap[reward.weaponUpgrade.weaponId],
+        badge: lang === 'en' ? 'WEAPON UP' : '神兵进阶',
+        title: `${wName} → Lv.${reward.weaponUpgrade.newLevel}`,
+      });
+    }
+
+    if (reward.grantedCharm) {
+      cards.push({
+        icon: 'pickup_evolve_charm',
+        badge: lang === 'en' ? '★ RARE' : '★ 珍稀',
+        title: lang === 'en' ? 'Evolve Charm +1' : '进化符 +1',
+        rare: true,
+      });
+    }
+
+    this.chestLootGrid.innerHTML = cards
+      .map(
+        (c, i) => `
+        <div class="chest-loot-card ${c.rare ? 'rare' : ''}">
+          <canvas class="chest-loot-icon" width="48" height="48" data-chest-icon-idx="${i}"></canvas>
+          <span class="chest-loot-badge">${c.badge}</span>
+          <div class="chest-loot-title">${c.title}</div>
+        </div>
+      `,
+      )
+      .join('');
+
+    cards.forEach((c, i) => {
+      const cv = this.chestLootGrid.querySelector<HTMLCanvasElement>(`[data-chest-icon-idx="${i}"]`);
+      const ctx = cv?.getContext('2d');
+      if (ctx) drawAtlasIconPreview(ctx, c.icon, 48, 48);
+    });
+
+    const startMs = performance.now();
+    const tickChest = (now: number): void => {
+      if (!this.chestModal.classList.contains('open')) return;
+      const ctx = this.chestHeroCanvas.getContext('2d');
+      if (ctx) drawChestHeroPreviewFrame(ctx, (now - startMs) / 1000, 132, 106);
+      this.chestRafId = requestAnimationFrame(tickChest);
+    };
+    const initCtx = this.chestHeroCanvas.getContext('2d');
+    if (initCtx) drawChestHeroPreviewFrame(initCtx, 0, 132, 106);
+    this.chestRafId = requestAnimationFrame(tickChest);
+  }
+
+  private renderGameOverExtras(world: WorldSimState): void {
+    const lang = this.save.language;
+    // 1. Death Recap (hidden on victory)
+    if (!world.victory && world.deathRecap) {
+      const r = world.deathRecap;
+      const killer = lang === 'en' ? r.killerNameEn : r.killerNameZh;
+      const tip = lang === 'en' ? r.tipEn : r.tipZh;
+      const hitLine =
+        lang === 'en'
+          ? `Last 3s: ${r.recent3sHits} hits (${r.recent3sDamage} dmg) · Fatal -${r.fatalDamage}`
+          : `近 3 秒承伤 ${r.recent3sHits} 次（共 ${r.recent3sDamage} 点）· 致命一击 -${r.fatalDamage}`;
+      this.gameOverRecapBox.classList.remove('hidden');
+      this.gameOverRecapBox.innerHTML = `
+        <div class="recap-killer-row">
+          <span class="recap-badge">${lang === 'en' ? 'FATAL SOURCE' : '致命来源'}</span>
+          <strong>${killer}</strong>
+        </div>
+        <div class="recap-hits-line">${hitLine}</div>
+        <div class="recap-tip-line">💡 ${tip}</div>
+      `;
+    } else {
+      this.gameOverRecapBox.classList.add('hidden');
+      this.gameOverRecapBox.innerHTML = '';
+    }
+
+    // 2. DPS Breakdown Bars
+    const sourceMeta: Array<{ id: DamageSourceId; zh: string; en: string; color: string }> = [
+      { id: 'w_talisman', zh: '追踪符咒', en: 'Talisman', color: '#3df5ff' },
+      { id: 'w_blade', zh: '回旋刀光', en: 'Blade', color: '#7df9ff' },
+      { id: 'w_kitsune_ring', zh: '狐火环', en: 'Foxfire', color: '#ffd36b' },
+      { id: 'ultimate', zh: '奥义爆发', en: 'Ultimate', color: '#c084fc' },
+      { id: 'synergy', zh: '灵契联动', en: 'Synergy', color: '#ff7a99' },
+    ];
+    const entries = sourceMeta
+      .map((m) => ({ ...m, dmg: Math.round(world.damageBySource[m.id] ?? 0) }))
+      .filter((e) => e.dmg > 0)
+      .sort((a, b) => b.dmg - a.dmg);
+    const totalDmg = Math.max(1, entries.reduce((acc, e) => acc + e.dmg, 0));
+    if (entries.length === 0) {
+      this.gameOverDpsList.innerHTML = `<div class="dps-empty">${lang === 'en' ? 'Damage Breakdown: 0' : '本局输出占比：暂无伤害记录'}</div>`;
+    } else {
+      this.gameOverDpsList.innerHTML = entries
+        .map((e) => {
+          const pct = Math.max(2, Math.round((e.dmg / totalDmg) * 100));
+          const lbl = lang === 'en' ? e.en : e.zh;
+          return `
+            <div class="dps-row">
+              <span class="dps-label">${lbl}</span>
+              <div class="dps-bar-track"><div class="dps-bar-fill" style="width:${pct}%;background:${e.color};"></div></div>
+              <span class="dps-val">${e.dmg} (${pct}%)</span>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // 3. Next Shrine Offering Goal
+    let bestTarget: { name: string; cost: number } | null = null;
+    for (const item of SHOP_ITEMS) {
+      const lv = this.save.shopLevels[item.id] ?? 0;
+      if (lv >= item.maxLevel) continue;
+      const cost = getShopItemCost(item.id, lv);
+      const name = lang === 'en' ? item.nameEn : item.nameZh;
+      if (!bestTarget || cost < bestTarget.cost) {
+        bestTarget = { name, cost };
+      }
+    }
+    if (!bestTarget) {
+      this.gameOverShrineGoal.textContent =
+        lang === 'en' ? 'All Shrine Offerings Maxed!' : '✦ 神社供奉已全部满级！';
+    } else if (this.save.stardust >= bestTarget.cost) {
+      this.gameOverShrineGoal.textContent =
+        lang === 'en'
+          ? `Ready to offer "${bestTarget.name}" (${bestTarget.cost} Stardust)!`
+          : `✦ 星尘已够供奉「${bestTarget.name}」（${bestTarget.cost} 星尘）！`;
+    } else {
+      const need = bestTarget.cost - this.save.stardust;
+      this.gameOverShrineGoal.textContent =
+        lang === 'en'
+          ? `Next Offering "${bestTarget.name}": need ${need} more Stardust`
+          : `距下次供奉「${bestTarget.name}」还差 ${need} 星尘`;
+    }
+  }
+
   private renderUpgradeCards(choices: UpgradeOption[]): void {
     this.stopCardPreviews();
     this.upgradeGrid.innerHTML = '';
@@ -969,6 +1236,7 @@ export class HudAndInputController {
         </div>
         <div class="upgrade-name">${opt.name}</div>
         <div class="upgrade-desc">${opt.description}</div>
+        ${opt.lockoutHint ? `<div class="upgrade-lockout-hint">${opt.lockoutHint}</div>` : ''}
       `;
       const canvas = btn.querySelector('canvas');
       if (canvas) {
@@ -1166,13 +1434,22 @@ export class HudAndInputController {
       }
       this.pauseModal.classList.toggle('open', world.phase === 'paused');
       if (world.phase === 'levelup') {
-        this.renderUpgradeCards(world.pendingUpgradeChoices);
+        this.refreshLevelUpModal(world);
         this.levelUpModal.classList.add('open');
       } else {
         this.stopCardPreviews();
         this.levelUpModal.classList.remove('open');
       }
-      this.chestModal.classList.toggle('open', world.phase === 'chest');
+      if (world.phase === 'chest') {
+        this.chestModal.classList.add('open');
+        if (this.renderedChestRewardRef !== world.pendingChestReward || !this.chestModal.classList.contains('open')) {
+          this.renderChestModal(world);
+        }
+      } else {
+        this.stopChestPreview();
+        this.renderedChestRewardRef = null;
+        this.chestModal.classList.remove('open');
+      }
       if (world.phase === 'gameover') {
         const t = this.t();
         const goTitle = this.requireEl('#gameover-title');
@@ -1184,6 +1461,7 @@ export class HudAndInputController {
         this.finalKillsEl.textContent = String(world.kills);
         this.finalLevelEl.textContent = `Lv.${world.level}`;
         this.finalStardustEl.textContent = `+${world.lastRunStardust}`;
+        this.renderGameOverExtras(world);
         this.gameOverModal.classList.add('open');
       } else {
         this.gameOverModal.classList.remove('open');

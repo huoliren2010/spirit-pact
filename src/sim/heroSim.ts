@@ -227,6 +227,7 @@ export function stepHeroSim(
     });
   }
 
+  let dashEndedThisTick = false;
   if (hero.dashWindupRemaining > 0) {
     hero.dashWindupRemaining = Math.max(0, hero.dashWindupRemaining - dt);
     hero.vx = hero.dashDirX * def.dashSpeed * 0.22;
@@ -260,6 +261,7 @@ export function stepHeroSim(
       hero.vy = hero.dashDirY * effectiveMoveSpeed * exitScale;
       hero.lastSquashEvent = 'dash_land';
       hero.squashEventId += 1;
+      dashEndedThisTick = true;
     }
   } else {
     // Smooth exponential acceleration (~0.12s to 95%) & deceleration (~0.10s to stop)
@@ -306,7 +308,7 @@ export function stepHeroSim(
   hero.speedRatio = clamp(hero.speed / effectiveMoveSpeed, 0, 1);
 
   const isMoving = hero.speed > 18;
-  if (hero.dashRemaining <= 0 && hero.dashWindupRemaining <= 0) {
+  if (!dashEndedThisTick && hero.dashRemaining <= 0 && hero.dashWindupRemaining <= 0) {
     if (isMoving && !hero.wasMoving) {
       hero.lastSquashEvent = 'start';
       hero.squashEventId += 1;

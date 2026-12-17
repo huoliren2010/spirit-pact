@@ -576,7 +576,7 @@ function computeHeroAnchors(rgba, w, h) {
   for (let y = h - 1; y >= 0; y--) {
     let found = false;
     for (let x = 0; x < w; x++) {
-      if (rgba[(y * w + x) * 4 + 3] > 20) {
+      if (rgba[(y * w + x) * 4 + 3] > 80) {
         found = true;
         break;
       }
@@ -590,17 +590,94 @@ function computeHeroAnchors(rgba, w, h) {
   return { anchorX, anchorY };
 }
 
+function unsharpInterior(sprite, amount = 0.35) {
+  const { w, h, rgba } = sprite;
+  const out = new Uint8ClampedArray(rgba);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const a = rgba[p * 4 + 3];
+      if (a <= 235) continue;
+      if (
+        rgba[(p - 1) * 4 + 3] <= 235 ||
+        rgba[(p + 1) * 4 + 3] <= 235 ||
+        rgba[(p - w) * 4 + 3] <= 235 ||
+        rgba[(p + w) * 4 + 3] <= 235
+      ) {
+        continue;
+      }
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            sum += rgba[((y + oy) * w + (x + ox)) * 4 + c];
+          }
+        }
+        const blur = sum / 9;
+        const orig = rgba[p * 4 + c];
+        out[p * 4 + c] = Math.max(0, Math.min(255, Math.round(orig + amount * (orig - blur))));
+      }
+    }
+  }
+  return { w, h, rgba: out };
+}
+
+function shelfPackAtlas(items, atlasW, pad = 3) {
+  const sorted = [...items].sort((a, b) => b.h - a.h || b.w - a.w);
+  let curX = pad;
+  let curY = pad;
+  let rowH = 0;
+  for (const item of sorted) {
+    if (curX + item.w + pad > atlasW) {
+      curX = pad;
+      curY += rowH + pad;
+      rowH = 0;
+    }
+    item.atlasX = curX;
+    item.atlasY = curY;
+    curX += item.w + pad;
+    if (item.h > rowH) rowH = item.h;
+  }
+  const rawH = curY + rowH + pad;
+  const atlasH = Math.pow(2, Math.ceil(Math.log2(Math.max(128, rawH))));
+  const atlasRgba = new Uint8ClampedArray(atlasW * atlasH * 4);
+  const framesJson = {};
+
+  for (const item of items) {
+    for (let dy = 0; dy < item.h; dy++) {
+      for (let dx = 0; dx < item.w; dx++) {
+        const si = (dy * item.w + dx) * 4;
+        const ti = ((item.atlasY + dy) * atlasW + (item.atlasX + dx)) * 4;
+        atlasRgba[ti] = item.rgba[si];
+        atlasRgba[ti + 1] = item.rgba[si + 1];
+        atlasRgba[ti + 2] = item.rgba[si + 2];
+        atlasRgba[ti + 3] = item.rgba[si + 3];
+      }
+    }
+    framesJson[item.name] = {
+      frame: { x: item.atlasX, y: item.atlasY, w: item.w, h: item.h },
+      rotated: false,
+      trimmed: Boolean(item.trimmed),
+      spriteSourceSize: item.spriteSourceSize ?? { x: 0, y: 0, w: item.w, h: item.h },
+      sourceSize: item.sourceSize ?? { w: item.w, h: item.h },
+      anchor: { x: item.anchorX, y: item.anchorY },
+    };
+  }
+  return { atlasW, atlasH, atlasRgba, framesJson };
+}
+
 const HERO_SHEET_SPECS = [
-  { file: 'hero_miko_sheet.jpg', prefix: 'hero_miko', label: 'miko' },
-  { file: 'hero_yoruha_sheet.jpg', prefix: 'hero_ronin', label: 'ronin' },
-  { file: 'hero_aoko_sheet.jpg', prefix: 'hero_kitsune', label: 'kitsune' },
+  { file: 'hero_miko_sheet.jpg', prefix: 'hero_miko', atlasName: 'hero-miko-atlas', label: 'miko' },
+  { file: 'hero_yoruha_sheet.jpg', prefix: 'hero_ronin', atlasName: 'hero-ronin-atlas', label: 'ronin' },
+  { file: 'hero_aoko_sheet.jpg', prefix: 'hero_kitsune', atlasName: 'hero-aoko-atlas', label: 'kitsune' },
 ];
 const HERO_FRAME_ORDER = [
   ['run_0', 'run_1', 'run_2', 'run_3'],
   ['run_4', 'run_5', 'idle_0', 'dash_0'],
 ];
-const HERO_TARGET_H = 188;
+const HERO_TARGET_H = 300;
 const heroContactEntries = [];
+const heroAtlasRecords = [];
 
 for (const spec of HERO_SHEET_SPECS) {
   const sheetImg = decodeImage(path.join(ART_DIR, spec.file));
@@ -669,6 +746,7 @@ for (const spec of HERO_SHEET_SPECS) {
   const sortedHeights = [...standRunHeights].sort((a, b) => a - b);
   const medianH = sortedHeights[Math.floor(sortedHeights.length / 2)];
   const rowEntries = [];
+  const heroItems = [];
 
   for (const { suffix, trimmed } of rawCells) {
     let scale = HERO_TARGET_H / medianH;
@@ -684,10 +762,11 @@ for (const spec of HERO_SHEET_SPECS) {
     const dw = Math.max(1, Math.round(trimmed.w * scale));
     const dh = Math.max(1, Math.round(trimmed.h * scale));
     const resized = { w: dw, h: dh, rgba: resizeRgba(trimmed.rgba, trimmed.w, trimmed.h, dw, dh) };
-    const outlined = addDarkOutline(resized, 1, [8, 10, 22]);
+    const sharpened = unsharpInterior(resized, 0.35);
+    const outlined = addDarkOutline(sharpened, 1, [8, 10, 22]);
     const { anchorX, anchorY } = computeHeroAnchors(outlined.rgba, outlined.w, outlined.h);
     const frameName = `${spec.prefix}_${suffix}`;
-    atlasItems.push({
+    heroItems.push({
       name: frameName,
       w: outlined.w,
       h: outlined.h,
@@ -704,18 +783,44 @@ for (const spec of HERO_SHEET_SPECS) {
       anchorY,
     });
     console.log(
-      `Extracted ${frameName}: ${trimmed.w}x${trimmed.h} -> ${outlined.w}x${outlined.h} (anchor=${anchorX},${anchorY})`,
+      `Extracted HD ${frameName}: ${trimmed.w}x${trimmed.h} -> ${outlined.w}x${outlined.h} (anchor=${anchorX},${anchorY})`,
     );
   }
   heroContactEntries.push(rowEntries);
+
+  const packed = shelfPackAtlas(heroItems, 1024, 3);
+  const heroWebpPath = path.join(OUT_DIR, `${spec.atlasName}.webp`);
+  const heroJsonPath = path.join(OUT_DIR, `${spec.atlasName}.json`);
+  encodeWebp(packed.atlasRgba, packed.atlasW, packed.atlasH, heroWebpPath, 86, false, 94);
+  fs.writeFileSync(
+    heroJsonPath,
+    JSON.stringify({
+      frames: packed.framesJson,
+      meta: {
+        app: 'spirit-pact-process-art',
+        version: '3.0',
+        image: `${spec.atlasName}.webp`,
+        format: 'RGBA8888',
+        size: { w: packed.atlasW, h: packed.atlasH },
+        scale: '1',
+      },
+    }),
+  );
+  heroAtlasRecords.push({
+    name: `${spec.atlasName}.webp`,
+    webpPath: heroWebpPath,
+    rgba: packed.atlasRgba,
+    w: packed.atlasW,
+    h: packed.atlasH,
+  });
 }
 
-// Export diagnostic contact sheet -> artifacts/m11-hero-frames.png
+// Export diagnostic contact sheet -> artifacts/m12-hero-hd-300.png
 {
   const ARTIFACTS_ROOT = path.join(PROJECT_ROOT, 'artifacts');
   fs.mkdirSync(ARTIFACTS_ROOT, { recursive: true });
-  const cellW = 220;
-  const cellH = 240;
+  const cellW = 340;
+  const cellH = 360;
   const cardW = cellW * 8;
   const cardH = cellH * 3;
   const sheet = new Uint8ClampedArray(cardW * cardH * 4);
@@ -740,12 +845,12 @@ for (const spec of HERO_SHEET_SPECS) {
   };
 
   for (let row = 0; row < 3; row++) {
-    const baseY = row * cellH + 206;
-    drawRect(0, baseY, cardW, 2, 61, 245, 255, 220); // shared cyan ground baseline
+    const baseY = row * cellH + 318;
+    drawRect(0, baseY, cardW, 2, 61, 245, 255, 220);
     for (let col = 0; col < 8; col++) {
       const cx = col * cellW;
       const cy = row * cellH;
-      drawRect(cx, cy, 1, cellH, 36, 48, 84, 180); // cell grid line
+      drawRect(cx, cy, 1, cellH, 36, 48, 84, 180);
       const item = heroContactEntries[row][col];
       const anchorPxX = Math.round(item.anchorX * item.w);
       const anchorPxY = Math.round(item.anchorY * item.h);
@@ -766,15 +871,14 @@ for (const spec of HERO_SHEET_SPECS) {
           sheet[ti + 2] = Math.round(item.rgba[si + 2] * sa + sheet[ti + 2] * (1 - sa));
         }
       }
-      // Crisp red crosshair at exact anchor point
       const ax = cx + Math.round(cellW * 0.5);
-      drawRect(ax - 8, baseY - 1, 17, 3, 255, 43, 74, 255);
-      drawRect(ax - 1, baseY - 8, 3, 17, 255, 43, 74, 255);
+      drawRect(ax - 10, baseY - 1, 21, 3, 255, 43, 74, 255);
+      drawRect(ax - 1, baseY - 10, 3, 21, 255, 43, 74, 255);
     }
   }
-  const contactPath = path.join(ARTIFACTS_ROOT, 'm11-hero-frames.png');
+  const contactPath = path.join(ARTIFACTS_ROOT, 'm12-hero-hd-300.png');
   fs.writeFileSync(contactPath, encodePNG(cardW, cardH, sheet));
-  console.log(`Exported diagnostic contact sheet: ${contactPath} (${cardW}x${cardH})`);
+  console.log(`Exported HD diagnostic contact sheet: ${contactPath} (${cardW}x${cardH})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -828,11 +932,10 @@ const enemyComps = splitByValleys(enemiesKeyed, enemiesImg.w, enemiesImg.h, [
   Math.round(enemiesImg.w * 0.76),
 ]);
 
-const baseEnemyScaled = [];
+const enemyDisplayRecords = [];
 for (let i = 0; i < 4; i++) {
   const name = ENEMY_NAMES[i];
   const scaled = addDarkOutline(scaleToMaxDim(enemyComps[i], 132), 2); // 2x scale -> scaled per-enemy in CombatRenderer
-  baseEnemyScaled.push(scaled);
   atlasItems.push({
     name,
     w: scaled.w,
@@ -850,81 +953,197 @@ for (let i = 0; i < 4; i++) {
     anchorX: 0.5,
     anchorY: 0.85,
   });
+  enemyDisplayRecords.push({ name, sprite: scaled, flash });
   console.log(`Extracted ${name}: ${enemyComps[i].w}x${enemyComps[i].h} -> ${scaled.w}x${scaled.h}`);
 }
 
-function recolorSprite(spr, transformRgb) {
-  const out = new Uint8ClampedArray(spr.rgba.length);
-  for (let i = 0; i < spr.rgba.length; i += 4) {
-    const a = spr.rgba[i + 3];
-    if (a === 0) continue;
-    const [nr, ng, nb] = transformRgb(spr.rgba[i], spr.rgba[i + 1], spr.rgba[i + 2], a);
-    out[i] = Math.max(0, Math.min(255, Math.round(nr)));
-    out[i + 1] = Math.max(0, Math.min(255, Math.round(ng)));
-    out[i + 2] = Math.max(0, Math.min(255, Math.round(nb)));
-    out[i + 3] = a;
+// ---------------------------------------------------------------------------
+// 2b. Process 4 Hand-Drawn V2 Yokai from enemies_v2_sheet.jpg (Connected Components!)
+// ---------------------------------------------------------------------------
+{
+  const v2Img = decodeImage(path.join(ART_DIR, 'enemies_v2_sheet.jpg'));
+  const v2Keyed = chromaKeyAndDespill(v2Img.rgba, v2Img.w, v2Img.h, {
+    hardExcess: 42,
+    softExcess: 16,
+    minGreen: 75,
+  });
+  const w = v2Img.w;
+  const h = v2Img.h;
+  const visited = new Uint8Array(w * h);
+  const stack = new Int32Array(w * h);
+  const allComps = [];
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const start = y * w + x;
+      if (visited[start] || v2Keyed[start * 4 + 3] <= 10) continue;
+      let sp = 0;
+      stack[sp++] = start;
+      visited[start] = 1;
+      let minX = x;
+      let maxX = x;
+      let minY = y;
+      let maxY = y;
+      const pixels = [];
+
+      while (sp > 0) {
+        const cur = stack[--sp];
+        pixels.push(cur);
+        const cx = cur % w;
+        const cy = (cur - cx) / w;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        if (cx > 0 && !visited[cur - 1] && v2Keyed[(cur - 1) * 4 + 3] > 10) {
+          visited[cur - 1] = 1;
+          stack[sp++] = cur - 1;
+        }
+        if (cx + 1 < w && !visited[cur + 1] && v2Keyed[(cur + 1) * 4 + 3] > 10) {
+          visited[cur + 1] = 1;
+          stack[sp++] = cur + 1;
+        }
+        if (cy > 0 && !visited[cur - w] && v2Keyed[(cur - w) * 4 + 3] > 10) {
+          visited[cur - w] = 1;
+          stack[sp++] = cur - w;
+        }
+        if (cy + 1 < h && !visited[cur + w] && v2Keyed[(cur + w) * 4 + 3] > 10) {
+          visited[cur + w] = 1;
+          stack[sp++] = cur + w;
+        }
+      }
+      if (pixels.length >= 35) {
+        allComps.push({
+          minX,
+          maxX,
+          minY,
+          maxY,
+          cx: (minX + maxX) * 0.5,
+          cy: (minY + maxY) * 0.5,
+          pixels,
+        });
+      }
+    }
   }
-  return { w: spr.w, h: spr.h, rgba: out };
+
+  const majors = allComps.filter((c) => c.pixels.length >= 5000).sort((a, b) => a.cx - b.cx);
+  if (majors.length !== 4) {
+    throw new Error(`Expected 4 major components in enemies_v2_sheet.jpg, got ${majors.length}`);
+  }
+  const minors = allComps.filter((c) => c.pixels.length < 5000);
+  for (const m of minors) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < majors.length; i++) {
+      const mj = majors[i];
+      const d = Math.hypot(m.cx - mj.cx, m.cy - mj.cy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    const target = majors[bestIdx];
+    target.minX = Math.min(target.minX, m.minX);
+    target.maxX = Math.max(target.maxX, m.maxX);
+    target.minY = Math.min(target.minY, m.minY);
+    target.maxY = Math.max(target.maxY, m.maxY);
+    target.pixels.push(...m.pixels);
+  }
+
+  const V2_ENEMY_SPECS = [
+    { name: 'enemy_skeleton', maxDim: 136 },
+    { name: 'enemy_noh_mask', maxDim: 136 },
+    { name: 'enemy_tengu', maxDim: 152 },
+    { name: 'enemy_faceless', maxDim: 136 },
+  ];
+
+  for (let i = 0; i < 4; i++) {
+    const spec = V2_ENEMY_SPECS[i];
+    const comp = majors[i];
+    const pad = 2;
+    const x0 = Math.max(0, comp.minX - pad);
+    const y0 = Math.max(0, comp.minY - pad);
+    const x1 = Math.min(w - 1, comp.maxX + pad);
+    const y1 = Math.min(h - 1, comp.maxY + pad);
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    const compRgba = new Uint8ClampedArray(cw * ch * 4);
+    for (const p of comp.pixels) {
+      const px = p % w;
+      const py = (p - px) / w;
+      const si = p * 4;
+      const di = ((py - y0) * cw + (px - x0)) * 4;
+      compRgba[di] = v2Keyed[si];
+      compRgba[di + 1] = v2Keyed[si + 1];
+      compRgba[di + 2] = v2Keyed[si + 2];
+      compRgba[di + 3] = v2Keyed[si + 3];
+    }
+    const scaled = addDarkOutline(scaleToMaxDim({ w: cw, h: ch, rgba: compRgba }, spec.maxDim), 2, [8, 10, 22]);
+    atlasItems.push({
+      name: spec.name,
+      w: scaled.w,
+      h: scaled.h,
+      rgba: scaled.rgba,
+      anchorX: 0.5,
+      anchorY: 0.85,
+    });
+    const flash = makeWhiteFlashSilhouette(scaled);
+    atlasItems.push({
+      name: `${spec.name}_flash`,
+      w: flash.w,
+      h: flash.h,
+      rgba: flash.rgba,
+      anchorX: 0.5,
+      anchorY: 0.85,
+    });
+    enemyDisplayRecords.push({ name: spec.name, sprite: scaled, flash });
+    console.log(`Extracted V2 ${spec.name}: ${cw}x${ch} -> ${scaled.w}x${scaled.h}`);
+  }
 }
 
-// 4.5 Derived M7 enemy variants (recolored from base 4 enemy sprites, sharing base _flash silhouettes)
-const VARIANT_SPECS = [
-  {
-    name: 'enemy_skeleton',
-    baseIdx: 0,
-    fn: (r, g, b) => {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (lum < 32) return [r, g, b]; // keep dark outline
-      // Warm orange flame stays eerie pale-cyan; dark body turns bright bone-white
-      if (r > g + 45 && r > 140) return [120, 235, 255];
-      const lift = Math.min(250, 95 + lum * 1.15);
-      return [lift * 0.98, lift * 0.99, lift];
-    },
-  },
-  {
-    name: 'enemy_noh_mask',
-    baseIdx: 1,
-    fn: (r, g, b) => {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (lum < 32) return [r, g, b];
-      // Shift crimson umbrella into pale ivory-violet Noh mask
-      const lift = Math.min(248, 70 + lum * 1.18);
-      return [lift * 0.92, lift * 0.88, Math.min(255, lift * 1.08)];
-    },
-  },
-  {
-    name: 'enemy_tengu',
-    baseIdx: 3,
-    fn: (r, g, b) => {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (lum < 32) return [r, g, b];
-      // Shift cyan wisp into crimson-rose Tengu crow
-      return [Math.min(255, b * 1.05 + 45), g * 0.35 + r * 0.2, r * 0.55 + g * 0.25];
-    },
-  },
-  {
-    name: 'enemy_faceless',
-    baseIdx: 2,
-    fn: (r, g, b) => {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (lum < 32) return [r, g, b];
-      // Shift green kappa into spectral lavender-indigo Noppera-bo
-      const lift = Math.min(245, 55 + lum * 1.08);
-      return [lift * 0.85, lift * 0.82, Math.min(255, lift * 1.12)];
-    },
-  },
-];
-
-for (const v of VARIANT_SPECS) {
-  const recolored = recolorSprite(baseEnemyScaled[v.baseIdx], v.fn);
-  atlasItems.push({
-    name: v.name,
-    w: recolored.w,
-    h: recolored.h,
-    rgba: recolored.rgba,
-    anchorX: 0.5,
-    anchorY: 0.85,
-  });
+// Export diagnostic 8-enemy sheet -> artifacts/m12-enemies-v2.png
+{
+  const ARTIFACTS_ROOT = path.join(PROJECT_ROOT, 'artifacts');
+  fs.mkdirSync(ARTIFACTS_ROOT, { recursive: true });
+  const cellW = 190;
+  const cellH = 190;
+  const cardW = cellW * 8;
+  const cardH = cellH * 2;
+  const sheet = new Uint8ClampedArray(cardW * cardH * 4);
+  for (let i = 0; i < cardW * cardH; i++) {
+    const idx = i * 4;
+    sheet[idx] = 14;
+    sheet[idx + 1] = 20;
+    sheet[idx + 2] = 40;
+    sheet[idx + 3] = 255;
+  }
+  const blit = (spr, dstX, dstY) => {
+    for (let sy = 0; sy < spr.h; sy++) {
+      const ty = dstY + sy;
+      if (ty < 0 || ty >= cardH) continue;
+      for (let sx = 0; sx < spr.w; sx++) {
+        const tx = dstX + sx;
+        if (tx < 0 || tx >= cardW) continue;
+        const si = (sy * spr.w + sx) * 4;
+        const sa = spr.rgba[si + 3] / 255;
+        if (sa <= 0) continue;
+        const ti = (ty * cardW + tx) * 4;
+        sheet[ti] = Math.round(spr.rgba[si] * sa + sheet[ti] * (1 - sa));
+        sheet[ti + 1] = Math.round(spr.rgba[si + 1] * sa + sheet[ti + 1] * (1 - sa));
+        sheet[ti + 2] = Math.round(spr.rgba[si + 2] * sa + sheet[ti + 2] * (1 - sa));
+      }
+    }
+  };
+  for (let col = 0; col < enemyDisplayRecords.length; col++) {
+    const rec = enemyDisplayRecords[col];
+    const cx = col * cellW;
+    blit(rec.sprite, cx + Math.round((cellW - rec.sprite.w) * 0.5), Math.round((cellH - rec.sprite.h) * 0.5));
+    blit(rec.flash, cx + Math.round((cellW - rec.flash.w) * 0.5), cellH + Math.round((cellH - rec.flash.h) * 0.5));
+  }
+  const enemiesOutPath = path.join(ARTIFACTS_ROOT, 'm12-enemies-v2.png');
+  fs.writeFileSync(enemiesOutPath, encodePNG(cardW, cardH, sheet));
+  console.log(`Exported V2 enemies diagnostic sheet: ${enemiesOutPath} (${cardW}x${cardH})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1638,11 +1857,29 @@ for (const oldFile of ['fx-atlas.webp', 'fx-atlas.json']) {
 }
 
 const statKb = (p) => (fs.statSync(p).size / 1024).toFixed(2);
+const atlasBudgetBytes = 1300 * 1024;
+const sumAtlasesBytes = () =>
+  fs.statSync(mainAtlasWebp).size +
+  heroAtlasRecords.reduce((acc, rec) => acc + fs.statSync(rec.webpPath).size, 0);
+
+for (const q of [84, 82]) {
+  if (sumAtlasesBytes() <= atlasBudgetBytes) break;
+  console.log(`Atlas total ${(sumAtlasesBytes() / 1024).toFixed(1)}KB > 1300KB, re-encoding at q=${q}...`);
+  encodeWebp(atlasRgba, ATLAS_W, ATLAS_H, mainAtlasWebp, q, false, 92);
+  for (const rec of heroAtlasRecords) {
+    encodeWebp(rec.rgba, rec.w, rec.h, rec.webpPath, q, false, 92);
+  }
+}
+
 console.log('--- Art Atlas Summary ---');
 console.log(`main-atlas.webp (${ATLAS_W}x${ATLAS_H}, ${atlasItems.length} frames): ${statKb(mainAtlasWebp)} KB`);
 console.log(`main-atlas.json: ${statKb(mainAtlasJson)} KB`);
+for (const rec of heroAtlasRecords) {
+  console.log(`${rec.name} (${rec.w}x${rec.h}): ${statKb(rec.webpPath)} KB`);
+}
+console.log(`4-atlas combined size: ${(sumAtlasesBytes() / 1024).toFixed(2)} KB (limit <= 1300 KB)`);
 console.log(`floor-tile.webp (${floorTarget}x${floorTarget}): ${statKb(floorWebp)} KB`);
-let totalBytes = fs.statSync(mainAtlasWebp).size + fs.statSync(floorWebp).size;
+let totalBytes = sumAtlasesBytes() + fs.statSync(floorWebp).size;
 for (const sp of standAndPortraitBytes) {
   console.log(`${path.basename(sp.pOut)} (256x256): ${statKb(sp.pOut)} KB`);
   console.log(`${path.basename(sp.sOut)} (${sp.sw}x${sp.sh}): ${statKb(sp.sOut)} KB`);

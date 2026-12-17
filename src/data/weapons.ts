@@ -1,3 +1,5 @@
+import type { HeroId } from './heroes.ts';
+
 export type WeaponId = 'w_talisman' | 'w_blade' | 'w_kitsune_ring';
 export type PassiveId = 'p_spirit' | 'p_haste' | 'p_magatama' | 'p_bell' | 'p_fan';
 
@@ -12,7 +14,10 @@ export type EvolutionId =
 export type SynergyId =
   | 'syn_afterimage_volley'
   | 'syn_wind_thunder_pull'
-  | 'syn_spirit_reflow';
+  | 'syn_spirit_reflow'
+  | 'syn_miko_divine_seal'
+  | 'syn_ronin_iaido_recall'
+  | 'syn_kitsune_foxfire_detonate';
 
 export type WeaponLevels = Record<WeaponId, number>;
 export type PassiveLevels = Record<PassiveId, number>;
@@ -46,6 +51,7 @@ export interface EvolutionDefinition {
 
 export interface SynergyDefinition {
   id: SynergyId;
+  heroId?: HeroId;
   name: string;
   nameEn: string;
   description: string;
@@ -196,6 +202,36 @@ export const SYNERGIES: Record<SynergyId, SynergyDefinition> = {
     reqLabelsZh: ['招财勾玉', '巫女银铃'],
     reqLabelsEn: ['Fortune Magatama', 'Shrine Bell'],
   },
+  syn_miko_divine_seal: {
+    id: 'syn_miko_divine_seal',
+    heroId: 'hero_miko',
+    name: '神乐净世印',
+    nameEn: 'Kagura Purge Seal',
+    description: '绯音专属（追踪符咒 Lv.3 + 巫女银铃）：完美闪避或每 6 次发符释放 135px 净世印，清除 155px 敌弹并爆破妖魔',
+    descriptionEn: 'Feiyin (Talisman Lv.3 + Bell): Perfect Dodge or every 6th volley unleashes a 135px purge seal clearing bullets in 155px.',
+    reqLabelsZh: ['追踪符咒Lv.3', '巫女银铃'],
+    reqLabelsEn: ['Talisman Lv.3', 'Shrine Bell'],
+  },
+  syn_ronin_iaido_recall: {
+    id: 'syn_ronin_iaido_recall',
+    heroId: 'hero_ronin',
+    name: '残心·万刃归鞘',
+    nameEn: 'Zanshin Blade Recall',
+    description: '夜刃专属（回旋刀光 Lv.3 + 急行脚绊）：完美闪避或冲刺落地召回全部刀光折返必暴，并 -0.45s 刀光冷却',
+    descriptionEn: 'Yoruha (Blade Lv.3 + Tabi): Perfect Dodge or dash landing recalls all blades with guaranteed CRIT & -0.45s blade CD.',
+    reqLabelsZh: ['回旋刀光Lv.3', '急行脚绊'],
+    reqLabelsEn: ['Blade Lv.3', 'Swift Tabi'],
+  },
+  syn_kitsune_foxfire_detonate: {
+    id: 'syn_kitsune_foxfire_detonate',
+    heroId: 'hero_kitsune',
+    name: '妖火·焚天爆',
+    nameEn: 'Foxfire Detonation',
+    description: '青狐专属（狐火环 Lv.3 + 聚灵符）：狐火命中灼烧敌人触发 95px 青金爆破（0.9s 冷却）并扩散 2.5s 灼烧',
+    descriptionEn: 'Aoko (Foxfire Lv.3 + Spirit Charm): Hitting a burning foe triggers a 95px cyan-gold blast (0.9s CD) & spreads 2.5s burn.',
+    reqLabelsZh: ['狐火环Lv.3', '聚灵符'],
+    reqLabelsEn: ['Foxfire Lv.3', 'Spirit Charm'],
+  },
 };
 
 export const PASSIVE_SPIRIT_DMG_PCT = 18;
@@ -252,11 +288,15 @@ export const SYNERGY_IDS: SynergyId[] = [
   'syn_afterimage_volley',
   'syn_wind_thunder_pull',
   'syn_spirit_reflow',
+  'syn_miko_divine_seal',
+  'syn_ronin_iaido_recall',
+  'syn_kitsune_foxfire_detonate',
 ];
 
 export function evaluateActiveSynergies(
   weapons: WeaponLevels,
   passives: PassiveLevels,
+  heroId: HeroId = 'hero_miko',
 ): SynergyId[] {
   const out: SynergyId[] = [];
   if (passives.p_spirit >= 1 && passives.p_haste >= 1) {
@@ -268,7 +308,24 @@ export function evaluateActiveSynergies(
   if (passives.p_magatama >= 1 && passives.p_bell >= 1) {
     out.push('syn_spirit_reflow');
   }
+  if (heroId === 'hero_miko' && weapons.w_talisman >= 3 && passives.p_bell >= 1) {
+    out.push('syn_miko_divine_seal');
+  }
+  if (heroId === 'hero_ronin' && weapons.w_blade >= 3 && passives.p_haste >= 1) {
+    out.push('syn_ronin_iaido_recall');
+  }
+  if (heroId === 'hero_kitsune' && weapons.w_kitsune_ring >= 3 && passives.p_spirit >= 1) {
+    out.push('syn_kitsune_foxfire_detonate');
+  }
   return out;
+}
+
+export function getEvolvableWeapons(
+  weapons: WeaponLevels,
+  evolutions: WeaponEvolutions,
+  evolveCharms: number,
+): WeaponId[] {
+  return WEAPON_IDS.filter((wid) => canEvolveWeapon(wid, weapons, evolutions, evolveCharms));
 }
 
 export function canEvolveWeapon(

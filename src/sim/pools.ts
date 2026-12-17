@@ -65,6 +65,7 @@ export class EnemyPool {
   readonly eliteRingCd = new Float32Array(MAX_ENEMIES);
   readonly burnTimer = new Float32Array(MAX_ENEMIES);
   readonly burnTickCd = new Float32Array(MAX_ENEMIES);
+  readonly detonateCd = new Float32Array(MAX_ENEMIES);
 
   readonly activeIds = new Int32Array(MAX_ENEMIES);
   private readonly slotToActivePos = new Int32Array(MAX_ENEMIES);
@@ -80,6 +81,7 @@ export class EnemyPool {
     this.active.fill(0);
     this.burnTimer.fill(0);
     this.burnTickCd.fill(0);
+    this.detonateCd.fill(0);
     this.activeCount = 0;
     this.freeTop = MAX_ENEMIES;
     for (let i = 0; i < MAX_ENEMIES; i++) {
@@ -94,6 +96,7 @@ export class EnemyPool {
     this.active[id] = 1;
     this.burnTimer[id] = 0;
     this.burnTickCd[id] = 0;
+    this.detonateCd[id] = 0;
     const pos = this.activeCount++;
     this.activeIds[pos] = id;
     this.slotToActivePos[id] = pos;

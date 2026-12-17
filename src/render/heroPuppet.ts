@@ -20,24 +20,27 @@ interface DustPuff {
   maxLife: number;
 }
 
-const ART_SCALE = 0.54; // 188px target atlas height * 0.54 => ~102px crisp world height
+const ART_SCALE = 0.38; // 300px target HD atlas height * 0.38 => ~114px crisp world height
 const MAX_DUST_PUFFS = 16;
 
 /**
- * M11 8-Frame Sprite Sheet Animator (Feiyin / Yoruha / Aoko):
+ * M12 300px HD 8-Frame Sprite Sheet Animator (Feiyin / Yoruha / Aoko):
  * - Distance-locked 6-frame run cycle (1 frame per 23px traveled), clean idle_0 & dash_0
  * - Per-frame torso-CoM anchorX & foot-baseline anchorY via tex.defaultAnchor
  * - Unified 65ms horizontal flip (no Exorcist head-vs-body split)
  * - Signed directional forward lean (moving/dashing left leans left, right leans right)
- * - Subtle squash/stretch, up/down depth cues, pooled footstep dust & hero-tinted dash afterimages
+ * - Ground foot-locator ring + live flickering foxfire wisp for Aoko
  */
 export class HeroPuppet {
   readonly root = new Container();
   private readonly shadow: Sprite;
+  private readonly locatorGfx = new Graphics();
   private readonly dustGfx = new Graphics();
   private readonly invulnAura = new Graphics();
   private readonly bodyRig = new Container();
   private readonly heroSprite: Sprite;
+  private readonly foxfireWispGfx = new Graphics();
+  private readonly foxfireWispSprite: Sprite;
 
   private readonly afterimageLayer = new Container();
   private readonly ghosts: AfterimageGhost[] = [];
@@ -88,11 +91,20 @@ export class HeroPuppet {
     this.heroSprite.scale.set(ART_SCALE);
     this.currentFrameName = `${def.spritePrefix}_idle_0`;
 
+    this.foxfireWispSprite = new Sprite(this.tex('proj_foxfire'));
+    this.foxfireWispSprite.anchor.set(0.5);
+    this.foxfireWispSprite.scale.set(0.42);
+    this.foxfireWispSprite.tint = 0x7df9ff;
+    this.foxfireWispSprite.visible = def.id === 'hero_kitsune';
+
     this.root.addChild(this.shadow);
+    this.root.addChild(this.locatorGfx);
     this.root.addChild(this.dustGfx);
     this.root.addChild(this.invulnAura);
     this.root.addChild(this.bodyRig);
     this.bodyRig.addChild(this.heroSprite);
+    this.root.addChild(this.foxfireWispGfx);
+    this.root.addChild(this.foxfireWispSprite);
   }
 
   private tex(name: string): Texture {
@@ -113,6 +125,8 @@ export class HeroPuppet {
     this.def = def;
     this.currentFrameName = '';
     this.applyFrame(`${def.spritePrefix}_idle_0`);
+    this.foxfireWispSprite.visible = def.id === 'hero_kitsune';
+    if (def.id !== 'hero_kitsune') this.foxfireWispGfx.clear();
   }
 
   private spawnDust(worldX: number, worldY: number, dirX: number, scale = 1): void {
@@ -131,7 +145,7 @@ export class HeroPuppet {
     }
   }
 
-  update(hero: HeroSimState, alpha: number, frameDt: number): void {
+  update(hero: HeroSimState, alpha: number, frameDt: number, enemyCount = 0): void {
     this.animTime += frameDt;
     const renderX = lerp(hero.prevX, hero.x, alpha);
     const renderY = lerp(hero.prevY, hero.y, alpha);
@@ -224,9 +238,49 @@ export class HeroPuppet {
     this.bodyRig.position.set(0, 0);
     this.bodyRig.rotation = this.lean;
 
-    // 6. Shadow scales cleanly with vertical depth & dash stretch
+    // 6. Shadow & Ground Foot-Locator Ring (boosted visibility in dense waves >= 80 enemies)
     const shadowStretch = isDashing ? 1.16 : 1;
     this.shadow.scale.set(1.28 * depthScale * shadowStretch, 0.88 * depthScale);
+
+    const locDensityT = clamp((enemyCount - 16) / 64, 0, 1);
+    const locAlpha = 0.28 + locDensityT * 0.6;
+    const locPulse = 1 + Math.sin(this.animTime * 6.5) * 0.04;
+    const dirAng = hero.speed > 12 ? Math.atan2(hero.vy, hero.vx) : hero.facing >= 0 ? 0 : Math.PI;
+    const tipX = Math.cos(dirAng) * 28;
+    const tipY = Math.sin(dirAng) * 14 + 1;
+    const perpX = -Math.sin(dirAng) * 6;
+    const perpY = Math.cos(dirAng) * 3;
+    this.locatorGfx
+      .clear()
+      .ellipse(0, 1, 21 * locPulse, 9.5 * locPulse)
+      .stroke({ width: 2.2, color: 0x3df5ff, alpha: locAlpha })
+      .ellipse(0, 1, 16.5 * locPulse, 7.2 * locPulse)
+      .stroke({ width: 1.3, color: 0xffd36b, alpha: locAlpha * 0.82 })
+      .moveTo(tipX - Math.cos(dirAng) * 6 + perpX, tipY - Math.sin(dirAng) * 3 + perpY)
+      .lineTo(tipX, tipY)
+      .lineTo(tipX - Math.cos(dirAng) * 6 - perpX, tipY - Math.sin(dirAng) * 3 - perpY)
+      .stroke({ width: 2.2, color: 0xffd36b, alpha: locAlpha * 0.95 });
+
+    // Live flickering spirit foxfire wisp beside Aoko's lead hand on ALL frames
+    if (this.def.id === 'hero_kitsune') {
+      const bob = Math.sin(this.animTime * 7.5) * 3.8;
+      const wx = flipSign * 22;
+      const wy = -60 + bob;
+      const flick = 0.42 + Math.sin(this.animTime * 15) * 0.05;
+      this.foxfireWispSprite.visible = true;
+      this.foxfireWispSprite.position.set(wx, wy);
+      this.foxfireWispSprite.scale.set(flick);
+      this.foxfireWispSprite.rotation = Math.sin(this.animTime * 6) * 0.16;
+      this.foxfireWispGfx
+        .clear()
+        .circle(wx, wy, 14 + Math.sin(this.animTime * 12) * 2)
+        .fill({ color: 0x3df5ff, alpha: 0.2 })
+        .circle(wx, wy, 7)
+        .fill({ color: 0xffffff, alpha: 0.35 });
+    } else {
+      this.foxfireWispSprite.visible = false;
+      this.foxfireWispGfx.clear();
+    }
 
     // 7. Footstep dust puffs (drawn in local root coordinates)
     this.dustGfx.clear();
@@ -319,6 +373,8 @@ export class HeroPuppet {
     this.runDist = 0;
     this.lastContactFrame = -1;
     this.invulnAura.clear();
+    this.locatorGfx.clear();
+    this.foxfireWispGfx.clear();
     this.heroSprite.tint = 0xffffff;
     this.bodyRig.alpha = 1;
     this.bodyRig.position.set(0, 0);

@@ -545,7 +545,7 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         combatShotTaken = true;
         await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm7-combat.png') });
       }
-      if (st.elapsedSec >= 92 || st.phase === 'gameover' || Date.now() - startWall > 45_000) break;
+      if (st.elapsedSec >= 97 || st.phase === 'gameover' || Date.now() - startWall > 45_000) break;
 
       if (st.phase === 'levelup') {
         await page.evaluate(() => {
@@ -977,7 +977,10 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
       api.debugStepFrames(2);
     });
     const synState = await page.evaluate(() => window.__SPIRIT_PACT__!.getState());
-    expect(synState.activeSynergies.length).toBe(3);
+    expect(synState.activeSynergies.length).toBeGreaterThanOrEqual(3);
+    expect(synState.activeSynergies).toContain('syn_afterimage_volley');
+    expect(synState.activeSynergies).toContain('syn_wind_thunder_pull');
+    expect(synState.activeSynergies).toContain('syn_spirit_reflow');
     expect(synState.afterimageCount).toBeGreaterThanOrEqual(1);
     await page.screenshot({ path: path.join(ARTIFACT_DIR, 'm8-synergy.png') });
 
@@ -1319,9 +1322,9 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         await page.waitForFunction(() =>
           Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().enemyCount >= 500),
         );
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(1000);
         await page.evaluate(() => window.__SPIRIT_PACT__!.resetPerfStats());
-        await page.waitForTimeout(3500);
+        await page.waitForTimeout(4500);
         const perf = await page.evaluate(() => window.__SPIRIT_PACT__!.getPerfStats());
         console.log(`M9 500-enemy ${dpr}x DPR perf:`, JSON.stringify(perf));
         expect(perf.avgWorkMs).toBeLessThan(8);
@@ -1542,9 +1545,9 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         await page.waitForFunction(() =>
           Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().enemyCount >= 500),
         );
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(1000);
         await page.evaluate(() => window.__SPIRIT_PACT__!.resetPerfStats());
-        await page.waitForTimeout(3500);
+        await page.waitForTimeout(4500);
         const perf = await page.evaluate(() => window.__SPIRIT_PACT__!.getPerfStats());
         console.log(`M10 500-enemy ${dpr}x DPR perf:`, JSON.stringify(perf));
         expect(perf.avgWorkMs).toBeLessThan(8);
@@ -1716,6 +1719,225 @@ test.describe('Spirit Pact M1-M4 Smoke, Combat, Boss, Shop & Stress Tests', () =
         ultCase.id === 'hero_kitsune' ? 16 : 8,
       );
       await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, ultCase.outName) });
+      await ctx.close();
+    }
+  });
+
+  test('M12 Acceptance: chest modals, evo switcher, death recap, mobile 375x667 1-screen, HD v2 enemies & 9m encirclement', async ({
+    browser,
+  }) => {
+    const ROOT_ARTIFACT_DIR = path.resolve(process.cwd(), 'artifacts');
+    fs.mkdirSync(ROOT_ARTIFACT_DIR, { recursive: true });
+
+    // 1. Mobile 375x667 CharSelect: 1-screen fit (y + height <= 667) + mobile hero tabs
+    {
+      const mCtx = await browser.newContext({
+        viewport: { width: 375, height: 667 },
+        hasTouch: true,
+        isMobile: true,
+        deviceScaleFactor: 2,
+      });
+      const mPage = await mCtx.newPage();
+      const errors: string[] = [];
+      mPage.on('pageerror', (e) => errors.push(e.message));
+      await mPage.goto('/');
+      await mPage.waitForFunction(() => Boolean(window.__SPIRIT_PACT__));
+      await mPage.locator('#btn-start-run').click();
+      await expect(mPage.locator('#screen-charselect')).not.toHaveClass(/hidden/);
+      await expect(mPage.locator('#mobile-hero-tabs')).toBeVisible();
+      await mPage.locator('[data-mobile-hero-tab="hero_ronin"]').click();
+      await expect(mPage.locator('#btn-select-hero-ronin')).toBeVisible();
+
+      const fitCheck = await mPage.evaluate(() => {
+        const ids = ['#btn-select-hero-ronin', '#btn-char-diff', '#btn-char-back'];
+        return ids.map((sel) => {
+          const el = document.querySelector(sel) as HTMLElement | null;
+          const r = el?.getBoundingClientRect();
+          return { sel, bottom: r ? Math.round(r.y + r.height) : 9999 };
+        });
+      });
+      for (const item of fitCheck) {
+        expect(item.bottom).toBeLessThanOrEqual(667);
+      }
+      await mPage.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-mobile-375x667-charselect.png') });
+      expect(errors).toEqual([]);
+      await mCtx.close();
+    }
+
+    // 2. Boss Chest, Elite Chest, Evo Switcher, GameOver Death Recap & HUD Touch Targets
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto('/?autostart=1&hero=hero_miko');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 4),
+      );
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugSetTickerPaused(true));
+
+      // Verify HUD mute/pause buttons >= 44x44px
+      const hudBoxes = await page.evaluate(() => {
+        const p = document.querySelector('#hud-pause-btn')!.getBoundingClientRect();
+        const m = document.querySelector('#hud-mute-btn')!.getBoundingClientRect();
+        return { pw: p.width, ph: p.height, mw: m.width, mh: m.height };
+      });
+      expect(hudBoxes.pw).toBeGreaterThanOrEqual(44);
+      expect(hudBoxes.ph).toBeGreaterThanOrEqual(44);
+      expect(hudBoxes.mw).toBeGreaterThanOrEqual(44);
+      expect(hudBoxes.mh).toBeGreaterThanOrEqual(44);
+
+      // Boss Chest modal
+      await page.evaluate(() => window.__SPIRIT_PACT__!.debugOpenChest(true));
+      await expect(page.locator('#chest-modal')).toHaveClass(/open/);
+      await expect(page.locator('#chest-title')).toContainText('赤鬼神赐宝箱');
+      await expect(page.locator('.chest-loot-card.rare')).toHaveCount(1);
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-chest-modal-boss.png') });
+      await page.click('#btn-claim-chest');
+
+      // Elite Chest modal
+      await page.evaluate(() => {
+        const w = window.__SPIRIT_PACT__!.world;
+        w.rngState = 0x7fffffff;
+        window.__SPIRIT_PACT__!.debugOpenChest(false);
+      });
+      await expect(page.locator('#chest-modal')).toHaveClass(/open/);
+      await expect(page.locator('#chest-title')).toContainText('百鬼精英秘匣');
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-chest-modal-elite.png') });
+      await page.click('#btn-claim-chest');
+
+      // Evo Weapon Switcher (2 evolvable weapons + 3rd card stability)
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        api.world.weapons.w_talisman = 5;
+        api.world.weapons.w_blade = 5;
+        api.world.evolveCharms = 1;
+        api.debugTriggerLevelUp();
+      });
+      await expect(page.locator('#levelup-modal')).toHaveClass(/open/);
+      await expect(page.locator('#evo-weapon-tabs')).not.toHaveClass(/hidden/);
+      const thirdBefore = await page.locator('#upgrade-card-2 .upgrade-name').textContent();
+      await page.locator('[data-evo-wid="w_blade"]').click();
+      const thirdAfter = await page.locator('#upgrade-card-2 .upgrade-name').textContent();
+      expect(thirdAfter).toBe(thirdBefore);
+      await expect(page.locator('#upgrade-card-0 .upgrade-lockout-hint')).toBeVisible();
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-evo-switcher.png') });
+      await page.click('#upgrade-card-0');
+
+      // GameOver Death Recap + DPS Bars + Next Shrine Goal + Shop jump button
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        api.world.damageBySource.w_talisman = 1840;
+        api.world.damageBySource.w_blade = 620;
+        api.world.damageBySource.ultimate = 950;
+        api.world.damageBySource.synergy = 410;
+        api.debugKillHero({ key: 'e_tengu', x: api.world.hero.x + 430, y: api.world.hero.y - 80 });
+      });
+      await expect(page.locator('#gameover-modal')).toHaveClass(/open/);
+      await expect(page.locator('#gameover-recap-box')).not.toHaveClass(/hidden/);
+      await expect(page.locator('#gameover-recap-box')).toContainText('赤焰天狗');
+      await expect(page.locator('#gameover-dps-list .dps-row')).toHaveCount(4);
+      await expect(page.locator('#btn-gameover-shop')).toBeVisible();
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-gameover-recap.png') });
+
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 3. HD 300px Hero + 4 V2 Hand-Drawn Yokai + Locator Ring + Noh Telegraph
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto('/?autostart=1&hero=hero_kitsune&zoom=1.35');
+      await page.waitForFunction(() =>
+        Boolean(
+          window.__SPIRIT_PACT__ &&
+            window.__SPIRIT_PACT__.getState().heroId === 'hero_kitsune' &&
+            window.__SPIRIT_PACT__.getState().tickCount > 4,
+        ),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        const w = api.world;
+        api.debugSetTickerPaused(true);
+        w.enemies.reset();
+        w.weapons.w_talisman = 2;
+        w.weapons.w_kitsune_ring = 2;
+        // Place all 4 hand-drawn v2 yokai + 12 outer ring foes for locator visibility
+        const showcase: Array<{ kind: number; x: number; y: number; aiState?: number }> = [
+          { kind: 4, x: 145, y: -35 }, // e_skeleton
+          { kind: 5, x: -155, y: -25, aiState: 2 }, // e_noh_mask telegraphing ambush
+          { kind: 6, x: 150, y: 85 }, // e_tengu
+          { kind: 7, x: -140, y: 95 }, // e_faceless
+        ];
+        for (const s of showcase) {
+          const eid = w.enemies.alloc();
+          if (eid === -1) break;
+          w.enemies.kind[eid] = s.kind;
+          w.enemies.x[eid] = s.x;
+          w.enemies.y[eid] = s.y;
+          w.enemies.prevX[eid] = s.x;
+          w.enemies.prevY[eid] = s.y;
+          w.enemies.maxHp[eid] = 600;
+          w.enemies.hp[eid] = 600;
+          w.enemies.radius[eid] = 18;
+          w.enemies.speed[eid] = 45;
+          w.enemies.alpha[eid] = 1;
+          if (s.aiState === 2) {
+            w.enemies.aiState[eid] = 2;
+            w.enemies.stateTimer[eid] = 0.22;
+            w.enemies.targetX[eid] = 45;
+            w.enemies.targetY[eid] = 18;
+          }
+        }
+        for (let i = 0; i < 16; i++) {
+          const ang = (i / 16) * Math.PI * 2;
+          const eid = w.enemies.alloc();
+          if (eid === -1) break;
+          w.enemies.kind[eid] = 4 + (i % 4);
+          w.enemies.x[eid] = Math.cos(ang) * 280;
+          w.enemies.y[eid] = Math.sin(ang) * 200;
+          w.enemies.prevX[eid] = w.enemies.x[eid]!;
+          w.enemies.prevY[eid] = w.enemies.y[eid]!;
+          w.enemies.maxHp[eid] = 400;
+          w.enemies.hp[eid] = 400;
+          w.enemies.radius[eid] = 16;
+          w.enemies.speed[eid] = 40;
+          w.enemies.alpha[eid] = 1;
+        }
+        api.debugStepFrames(8);
+      });
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-hd-combat-v2-enemies.png') });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+
+    // 4. 9:00 Finale Encirclement Ring + Glowing 52° Cyan-Gold Breach Gate
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto('/?autostart=1&hero=hero_ronin');
+      await page.waitForFunction(() =>
+        Boolean(window.__SPIRIT_PACT__ && window.__SPIRIT_PACT__.getState().tickCount > 4),
+      );
+      await page.evaluate(() => {
+        const api = window.__SPIRIT_PACT__!;
+        api.debugSetTickerPaused(true);
+        api.world.enemies.reset();
+        api.world.boss.spawned = true;
+        api.world.wispKingSpawned = true;
+        api.debugJumpToTime(539.95);
+        api.debugStepFrames(8);
+      });
+      const encCount = await page.evaluate(() => window.__SPIRIT_PACT__!.getState().encirclementCount);
+      expect(encCount).toBe(1);
+      await expect(page.locator('#hud-toast')).toBeVisible();
+      await page.screenshot({ path: path.join(ROOT_ARTIFACT_DIR, 'm12-finale-encirclement.png') });
+      expect(errors).toEqual([]);
       await ctx.close();
     }
   });

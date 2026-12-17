@@ -220,7 +220,7 @@ export class GameRenderer {
       frameDt,
     );
     this.combat.render(world, alpha, camX, camY, viewHalfW, viewHalfH);
-    this.heroPuppet.update(world.hero, alpha, frameDt);
+    this.heroPuppet.update(world.hero, alpha, frameDt, world.enemies.activeCount);
     this.heroPuppet.root.zIndex = heroY;
   }
 
