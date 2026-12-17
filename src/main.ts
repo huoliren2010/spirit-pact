@@ -248,6 +248,7 @@ async function boot(): Promise<void> {
     },
     onTogglePause: () => {
       togglePause(world);
+      hud.updateHud(world, pixi.metrics, 1 / 60);
     },
     onSelectUpgrade: (idx) => {
       selectUpgradeChoice(world, idx);

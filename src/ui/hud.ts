@@ -342,10 +342,12 @@ export class HudAndInputController {
             <div class="gameover-dps-list" id="gameover-dps-list"></div>
           </div>
           <div class="gameover-shrine-goal" id="gameover-shrine-goal"></div>
-          <div class="btn-row">
+          <div class="gameover-actions">
             <button type="button" class="btn-primary" id="restart-btn">一键重开</button>
-            <button type="button" class="btn-secondary" id="btn-gameover-shop">前往神社供奉</button>
-            <button type="button" class="btn-secondary" id="btn-gameover-title">返回标题</button>
+            <div class="gameover-sub-actions">
+              <button type="button" class="btn-secondary" id="btn-gameover-shop">前往神社供奉</button>
+              <button type="button" class="btn-secondary" id="btn-gameover-title">返回标题</button>
+            </div>
           </div>
         </div>
       </div>
